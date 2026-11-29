@@ -9,7 +9,7 @@ public:
     static void onWatch(const Registry::Callback &callback) {
         HKEY key = nullptr;
         HANDLE event = CreateEventW(nullptr, true, false, nullptr);
-        if (event == nullptr || RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion", 0, KEY_NOTIFY, &key) != ERROR_SUCCESS || key == nullptr) {
+        if (event == nullptr || RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", 0, KEY_NOTIFY, &key) != ERROR_SUCCESS || key == nullptr) {
             if (event != nullptr) {
                 CloseHandle(event);
             }

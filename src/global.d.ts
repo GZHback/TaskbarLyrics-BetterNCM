@@ -1,9 +1,8 @@
-import "./types/ncm"
-import "../js-framework/index"
+import "./types/ncm";
 
 declare global {
-    var betterncm: typeof import("betterncm-api/index");
-    var dom: typeof import("betterncm-api/utils").utils.dom;
+    var betterncm: any;
+    var dom: any;
     var betterncm_native: any;
-    var plugin: import("plugin").NCMInjectPlugin;
+    var plugin: any;
 }

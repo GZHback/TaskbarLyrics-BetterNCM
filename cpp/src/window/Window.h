@@ -10,8 +10,10 @@ class Window {
 private:
     std::atomic<HWND> hwnd{nullptr};
     std::atomic<bool> layoutPending{false};
+    std::atomic<bool> redrawPending{false};
     UINT taskbarCreatedMessage = 0;
     static constexpr auto LAYOUT_MESSAGE = WM_APP + 1;
+    static constexpr auto REDRAW_MESSAGE = WM_APP + 2;
     static constexpr auto ANIMATION_TIMER = 1;
 
     static LRESULT CALLBACK WindowProc(const HWND hwnd, const UINT message, const WPARAM wParam, const LPARAM lParam) {
@@ -85,6 +87,11 @@ private:
                 InvalidateRect(hwnd, nullptr, false);
                 break;
             }
+            case REDRAW_MESSAGE: {
+                this->redrawPending.store(false, std::memory_order_release);
+                InvalidateRect(hwnd, nullptr, false);
+                break;
+            }
             case WM_TIMER: {
                 if (wParam == ANIMATION_TIMER) {
                     InvalidateRect(hwnd, nullptr, false);
@@ -133,10 +140,9 @@ private:
             case TASKBAR_WINDOW_ALIGNMENT::TASKBAR_WINDOW_ALIGNMENT_AUTO: [[fallthrough]];
             case TASKBAR_WINDOW_ALIGNMENT::TASKBAR_WINDOW_ALIGNMENT_LEFT: {
                 if (Registry::isTaskbarCentered()) {
+                    // 居中任务栏的空白区在图标组左侧；widgets 按钮也属于图标组，
+                    // 不能再按 widgets 右边缘偏移，否则计算出的宽度会变成负数。
                     width += taskListRect.left;
-                    if (Registry::isWidgetsEnabled()) {
-                        offset += widgetsButtonRect.right;
-                    }
                     break;
                 }
                 [[fallthrough]];
@@ -145,7 +151,7 @@ private:
                 offset += taskListRect.right;
                 if (Registry::isTaskbarCentered()) {
                     width += trayFrameRect.left;
-                } else if (Registry::isWidgetsEnabled()) {
+                } else if (widgetsButtonRect.right > widgetsButtonRect.left) {
                     width += widgetsButtonRect.left;
                 } else {
                     width += trayFrameRect.left;
@@ -218,6 +224,16 @@ public:
         while (GetMessage(&msg, nullptr, 0, 0)) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
+        }
+    }
+
+    void redraw() {
+        if (this->redrawPending.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        const auto window = this->hwnd.load(std::memory_order_acquire);
+        if (window == nullptr || !PostMessage(window, REDRAW_MESSAGE, 0, 0)) {
+            this->redrawPending.store(false, std::memory_order_release);
         }
     }
 

@@ -18,6 +18,8 @@ import {
 } from "../config";
 import type { PluginConfig } from "../config";
 import { getCachedFonts, getDefaultFonts, getInstalledFonts } from "../fonts";
+import { setDiagnosticLogEnabled } from "../logger";
+import { version as PLUGIN_VERSION } from "../../package.json";
 import type { FontOption } from "../fonts";
 
 // ============ 主题 ============
@@ -65,7 +67,7 @@ async function applySystemTheme(container: HTMLElement): Promise<void> {
 
 // ============ 图标（内联 SVG，跟随主题色） ============
 
-function createIcon(kind: string): HTMLElement {
+function createIcon(kind: string): SVGElement {
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -86,6 +88,7 @@ function createIcon(kind: string): HTMLElement {
         strike: `<text x="7" y="17" font-size="12" fill="currentColor" font-family="sans-serif">S</text><rect x="5" y="10" width="14" height="2" rx="1" fill="currentColor"/>`,
         align: `<rect x="4" y="5" width="16" height="2" rx="1" fill="currentColor"/><rect x="4" y="10" width="10" height="2" rx="1" fill="currentColor"/><rect x="4" y="15" width="14" height="2" rx="1" fill="currentColor"/>`,
         link: `<path d="M9 15l6-6M11 7l1.5-1.5a3.5 3.5 0 0 1 5 5L15 13M13 17l-1.5 1.5a3.5 3.5 0 0 1-5-5L9 11" fill="none" stroke="currentColor" stroke-width="1.5"/>`,
+        info: `<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 11v5M12 8h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`,
     };
     svg.innerHTML = shapes[kind] ?? `<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/>`;
     return svg;
@@ -507,6 +510,17 @@ function buildContent(container: HTMLElement): void {
             ),
         ),
     );
+    container.appendChild(
+        createRow(
+            "log",
+            "诊断日志",
+            "写入 C:\\betterncm\\taskbar_lyrics.log，用于排查播放异常和内存问题",
+            createSwitch(config.diagnostic_log, (value) => {
+                config.diagnostic_log = value;
+                setDiagnosticLogEnabled(value);
+            }),
+        ),
+    );
 
     // 主要歌词设置
     container.appendChild(createSectionTitle("主要歌词设置"));
@@ -746,7 +760,7 @@ function buildContent(container: HTMLElement): void {
     });
     resetBtn.addEventListener("click", () => {
         for (const key of Object.keys(DEFAULT_CONFIG) as (keyof PluginConfig)[]) {
-            config[key] = DEFAULT_CONFIG[key];
+            (config as any)[key] = DEFAULT_CONFIG[key];
         }
         updateConfig();
         // 原地重建界面，立即反映新默认值
@@ -755,6 +769,34 @@ function buildContent(container: HTMLElement): void {
         buildContent(container);
     });
     container.appendChild(resetBtn);
+
+    // 把主要 / 次要歌词设置改为左右并排；窄面板下自动换行，其他区域不变。
+    const nodes = Array.from(container.children);
+    const primaryStart = nodes.findIndex(
+        (node) => node.textContent?.trim() === "主要歌词设置",
+    );
+    const secondaryStart = nodes.findIndex(
+        (node) => node.textContent?.trim() === "次要歌词设置",
+    );
+    const resetIndex = nodes.indexOf(resetBtn);
+    if (primaryStart >= 0 && secondaryStart > primaryStart && resetIndex > secondaryStart) {
+        const lyricColumns = document.createElement("div");
+        lyricColumns.style.cssText =
+            "display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap;";
+        const primaryColumn = document.createElement("div");
+        primaryColumn.style.cssText = "flex:1 1 420px; min-width:0;";
+        const secondaryColumn = document.createElement("div");
+        secondaryColumn.style.cssText = "flex:1 1 420px; min-width:0;";
+        for (let i = primaryStart; i < secondaryStart; i++) {
+            primaryColumn.appendChild(nodes[i]);
+        }
+        for (let i = secondaryStart; i < resetIndex; i++) {
+            secondaryColumn.appendChild(nodes[i]);
+        }
+        lyricColumns.appendChild(primaryColumn);
+        lyricColumns.appendChild(secondaryColumn);
+        container.insertBefore(lyricColumns, resetBtn);
+    }
 
     // 关于 / 反馈：满足插件商店上架准则（源码仓库 + 反馈渠道链接）
     const REPO_URL = "https://github.com/GZHback/TaskbarLyrics-BetterNCM";
@@ -773,6 +815,25 @@ function buildContent(container: HTMLElement): void {
             "问题反馈",
             "遇到问题或建议，欢迎提交 Issue",
             createLinkControl(`${REPO_URL}/issues`),
+        ),
+    );
+
+    const versionBadge = document.createElement("span");
+    versionBadge.textContent = `v${PLUGIN_VERSION}`;
+    versionBadge.style.cssText = `
+        padding: 4px 10px;
+        border-radius: 999px;
+        background-color: var(--tl-row-bg);
+        color: var(--tl-accent);
+        font-size: 12px;
+        font-weight: 600;
+    `;
+    container.appendChild(
+        createRow(
+            "info",
+            "插件版本",
+            "BetterNCM 扩展 · Windows 11 21H2+ · 支持逐字歌词",
+            versionBadge,
         ),
     );
 }

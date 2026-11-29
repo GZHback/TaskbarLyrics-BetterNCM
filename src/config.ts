@@ -17,13 +17,10 @@ export const DWRITE_TEXT_ALIGNMENT = Object.freeze({
 
 export const DWRITE_FONT_WEIGHT = Object.freeze({
     THIN: 100,
-    EXTRA_LIGHT: 200,
     LIGHT: 300,
     NORMAL: 400,
     MEDIUM: 500,
-    SEMI_BOLD: 600,
     BOLD: 700,
-    EXTRA_BOLD: 800,
     BLACK: 900,
 } as const);
 
@@ -62,6 +59,8 @@ export interface PluginConfig {
     weight_secondary: number;
     slope_secondary: number;
     align_secondary: number;
+    /** 诊断日志默认关闭，开启后写入 C:\betterncm\taskbar_lyrics.log */
+    diagnostic_log: boolean;
 }
 
 export const DEFAULT_CONFIG: PluginConfig = {
@@ -86,6 +85,7 @@ export const DEFAULT_CONFIG: PluginConfig = {
     weight_secondary: DWRITE_FONT_WEIGHT.NORMAL,
     slope_secondary: DWRITE_FONT_STYLE.NORMAL,
     align_secondary: DWRITE_TEXT_ALIGNMENT.CENTER,
+    diagnostic_log: false,
 };
 
 /** 读取单个配置项 */
@@ -195,8 +195,9 @@ export function syncAllConfig(): void {
     }
 }
 
-/** 记录最近一次发送的歌词，供样式变更后触发重绘使用 */
+/** 记录最近一次发送的歌词和高亮位置，避免逐字更新时重复推送相同配置 */
 const lastLyrics = { primary: " ", secondary: " " };
+const lastActive = { offset: -1, length: 0 };
 
 /** 通知 C++ 窗口配置已更新：先更新布局，再补发当前歌词强制重绘。 */
 export function updateConfig(): void {
@@ -211,31 +212,49 @@ export function updateConfig(): void {
 }
 
 /**
- * 将当前行歌词（主 / 次）发送给 C++ 窗口渲染。
+ * 将当前行歌词与逐字高亮发送给 C++ 窗口。
  *
- * native 侧统一通过 taskbar_lyrics.config 写入歌词与高亮位置，
- * 再调用 taskbar_lyrics.update 触发重绘。
+ * 歌词行变化才执行完整布局更新；仅逐字高亮变化只请求轻量重绘，
+ * 避免播放时每秒多次触发任务栏 UIAutomation 布局计算。
  */
 export function updateLyrics(
     primary: string,
     secondary: string,
     active?: ActiveChar,
 ): void {
-    lastLyrics.primary = primary || " ";
-    lastLyrics.secondary = secondary || " ";
+    const nextPrimary = primary || " ";
+    const nextSecondary = secondary || " ";
+    const nextOffset = active && config.karaoke_enabled ? active.offset : -1;
+    const nextLength = active && config.karaoke_enabled ? active.length : 0;
+
+    const lyricsChanged =
+        lastLyrics.primary !== nextPrimary || lastLyrics.secondary !== nextSecondary;
+    const activeChanged =
+        lastActive.offset !== nextOffset || lastActive.length !== nextLength;
+    if (!lyricsChanged && !activeChanged) {
+        return;
+    }
+
+    lastLyrics.primary = nextPrimary;
+    lastLyrics.secondary = nextSecondary;
+    lastActive.offset = nextOffset;
+    lastActive.length = nextLength;
+
     try {
         const native = betterncm_native.native_plugin;
-        native.call("taskbar_lyrics.config", ["lyric_primary", lastLyrics.primary]);
-        native.call("taskbar_lyrics.config", ["lyric_secondary", lastLyrics.secondary]);
-        // 逐字高亮：把当前字的偏移与长度传给 native（-1 表示无）
-        if (active && config.karaoke_enabled) {
-            native.call("taskbar_lyrics.config", ["active_offset", String(active.offset)]);
-            native.call("taskbar_lyrics.config", ["active_length", String(active.length)]);
-        } else {
-            native.call("taskbar_lyrics.config", ["active_offset", "-1"]);
-            native.call("taskbar_lyrics.config", ["active_length", "0"]);
+        if (lyricsChanged) {
+            native.call("taskbar_lyrics.config", ["lyric_primary", nextPrimary]);
+            native.call("taskbar_lyrics.config", ["lyric_secondary", nextSecondary]);
         }
-        native.call("taskbar_lyrics.update", []);
+        if (activeChanged) {
+            native.call("taskbar_lyrics.config", ["active_offset", String(nextOffset)]);
+            native.call("taskbar_lyrics.config", ["active_length", String(nextLength)]);
+        }
+        if (lyricsChanged) {
+            native.call("taskbar_lyrics.update", []);
+        } else {
+            native.call("taskbar_lyrics.redraw", []);
+        }
     } catch (error) {
         console.error("[Taskbar Lyrics] 发送歌词到 native 失败:", error);
     }

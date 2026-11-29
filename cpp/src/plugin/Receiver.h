@@ -21,4 +21,12 @@ public:
         }
         return nullptr;
     }
+
+    static const char *redraw(void **args) {
+        (void)args;
+        if (auto *window = Plugin::getInstance().window.load(std::memory_order_acquire)) {
+            window->redraw();
+        }
+        return nullptr;
+    }
 };
