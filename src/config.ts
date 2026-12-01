@@ -17,10 +17,13 @@ export const DWRITE_TEXT_ALIGNMENT = Object.freeze({
 
 export const DWRITE_FONT_WEIGHT = Object.freeze({
     THIN: 100,
+    EXTRA_LIGHT: 200,
     LIGHT: 300,
     NORMAL: 400,
     MEDIUM: 500,
+    SEMI_BOLD: 600,
     BOLD: 700,
+    EXTRA_BOLD: 800,
     BLACK: 900,
 } as const);
 
@@ -59,8 +62,6 @@ export interface PluginConfig {
     weight_secondary: number;
     slope_secondary: number;
     align_secondary: number;
-    /** 诊断日志默认关闭，开启后写入 C:\betterncm\taskbar_lyrics.log */
-    diagnostic_log: boolean;
 }
 
 export const DEFAULT_CONFIG: PluginConfig = {
@@ -85,7 +86,6 @@ export const DEFAULT_CONFIG: PluginConfig = {
     weight_secondary: DWRITE_FONT_WEIGHT.NORMAL,
     slope_secondary: DWRITE_FONT_STYLE.NORMAL,
     align_secondary: DWRITE_TEXT_ALIGNMENT.CENTER,
-    diagnostic_log: false,
 };
 
 /** 读取单个配置项 */

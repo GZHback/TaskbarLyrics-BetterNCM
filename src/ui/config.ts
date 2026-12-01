@@ -18,7 +18,6 @@ import {
 } from "../config";
 import type { PluginConfig } from "../config";
 import { getCachedFonts, getDefaultFonts, getInstalledFonts } from "../fonts";
-import { setDiagnosticLogEnabled } from "../logger";
 import { version as PLUGIN_VERSION } from "../../package.json";
 import type { FontOption } from "../fonts";
 
@@ -510,18 +509,6 @@ function buildContent(container: HTMLElement): void {
             ),
         ),
     );
-    container.appendChild(
-        createRow(
-            "log",
-            "诊断日志",
-            "写入 C:\\betterncm\\taskbar_lyrics.log，用于排查播放异常和内存问题",
-            createSwitch(config.diagnostic_log, (value) => {
-                config.diagnostic_log = value;
-                setDiagnosticLogEnabled(value);
-            }),
-        ),
-    );
-
     // 主要歌词设置
     container.appendChild(createSectionTitle("主要歌词设置"));
     container.appendChild(
@@ -554,10 +541,13 @@ function buildContent(container: HTMLElement): void {
             createSelect(
                 {
                     [DWRITE_FONT_WEIGHT.THIN]: "极细",
+                    [DWRITE_FONT_WEIGHT.EXTRA_LIGHT]: "特细",
                     [DWRITE_FONT_WEIGHT.LIGHT]: "细体",
                     [DWRITE_FONT_WEIGHT.NORMAL]: "正常",
                     [DWRITE_FONT_WEIGHT.MEDIUM]: "中等",
+                    [DWRITE_FONT_WEIGHT.SEMI_BOLD]: "半粗",
                     [DWRITE_FONT_WEIGHT.BOLD]: "粗体",
+                    [DWRITE_FONT_WEIGHT.EXTRA_BOLD]: "特粗",
                     [DWRITE_FONT_WEIGHT.BLACK]: "超粗",
                 },
                 config.weight_primary,
@@ -662,10 +652,13 @@ function buildContent(container: HTMLElement): void {
             createSelect(
                 {
                     [DWRITE_FONT_WEIGHT.THIN]: "极细",
+                    [DWRITE_FONT_WEIGHT.EXTRA_LIGHT]: "特细",
                     [DWRITE_FONT_WEIGHT.LIGHT]: "细体",
                     [DWRITE_FONT_WEIGHT.NORMAL]: "正常",
                     [DWRITE_FONT_WEIGHT.MEDIUM]: "中等",
+                    [DWRITE_FONT_WEIGHT.SEMI_BOLD]: "半粗",
                     [DWRITE_FONT_WEIGHT.BOLD]: "粗体",
+                    [DWRITE_FONT_WEIGHT.EXTRA_BOLD]: "特粗",
                     [DWRITE_FONT_WEIGHT.BLACK]: "超粗",
                 },
                 config.weight_secondary,
