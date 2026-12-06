@@ -15,6 +15,8 @@ interface WordTiming {
     text: string;
     /** 与播放进度同基准的起始时间，单位：秒 */
     start: number;
+    /** 持续时长，单位：秒 */
+    duration: number;
 }
 
 export interface LyricLine {
@@ -49,6 +51,28 @@ const REQUEST_ATTEMPTS = 2;
 function timeToSeconds(time: string): number {
     const [minutes, seconds] = time.split(":");
     return Number((Number(minutes) * 60 + Number(seconds)).toFixed(2));
+}
+
+/**
+ * 把逐字时间统一到绝对秒。
+ * yrc 括号字时间通常是相对句首偏移；klyric 各客户端版本可能是绝对毫秒，也可能是相对偏移。
+ * 这里按首字时间与行首时间的关系自动判断，避免误加行首导致高亮卡在第一个字。
+ */
+function absoluteWords(
+    lineTime: number,
+    raw: Array<{ text: string; start: number; duration: number }>,
+    forceRelative = false,
+): WordTiming[] {
+    if (!raw.length) {
+        return [];
+    }
+    const first = raw[0].start;
+    const relative = forceRelative || (lineTime > 1 && first < lineTime - 0.2);
+    return raw.map((word) => ({
+        text: word.text,
+        start: relative ? lineTime + word.start : word.start,
+        duration: word.duration,
+    }));
 }
 
 /** 解析 LRC 歌词文本为歌词行数组（支持同一行多个时间戳） */
@@ -103,32 +127,41 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
         }
         const lineTime = timeToSeconds(`${timeMatch[1]}:${timeMatch[2]}`);
         const rest = line.slice(timeMatch.index! + timeMatch[0].length);
-        const words: WordTiming[] = [];
+        const raw: Array<{ text: string; start: number; duration: number }> = [];
+        let words: WordTiming[] = [];
 
         // 格式 A：`(start,dur,0)` 相对偏移
         const tagA = [...rest.matchAll(/\((\d+),(\d+),\d+\)/g)];
         if (tagA.length) {
             for (let i = 0; i < tagA.length; i++) {
-                const start = Number(tagA[i][1]) / 1000;
                 const textStart = tagA[i].index! + tagA[i][0].length;
                 const textEnd = i + 1 < tagA.length ? tagA[i + 1].index! : rest.length;
                 const text = rest.slice(textStart, textEnd).trim();
                 if (text) {
-                    words.push({ text, start });
+                    raw.push({
+                        text,
+                        start: Number(tagA[i][1]) / 1000,
+                        duration: Number(tagA[i][2]) / 1000,
+                    });
                 }
             }
+            words = absoluteWords(lineTime, raw, true);
         } else {
             // 格式 B：`<mm:ss.xx>` 绝对时间
             const tagB = [...rest.matchAll(/<(\d{1,3}):(\d{1,2}(?:\.\d{1,3})?)>/g)];
             for (let i = 0; i < tagB.length; i++) {
                 const abs = timeToSeconds(`${tagB[i][1]}:${tagB[i][2]}`);
+                const next = i + 1 < tagB.length
+                    ? timeToSeconds(`${tagB[i + 1][1]}:${tagB[i + 1][2]}`)
+                    : abs;
                 const textStart = tagB[i].index! + tagB[i][0].length;
                 const textEnd = i + 1 < tagB.length ? tagB[i + 1].index! : rest.length;
                 const text = rest.slice(textStart, textEnd).trim();
                 if (text) {
-                    words.push({ text, start: abs - lineTime });
+                    raw.push({ text, start: abs, duration: Math.max(0, next - abs) });
                 }
             }
+            words = absoluteWords(lineTime, raw, false);
         }
         if (words.length) {
             map.set(lineTime, words);
@@ -210,7 +243,6 @@ async function requestLyricEapi(id: number, signal?: AbortSignal): Promise<any> 
     const rnpDomain =
         (globalThis as any).APP_CONF?.domain ?? "https://music.163.com";
     const url = `${rnpDomain}/api/song/lyric/v1?tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrv=0&cp=false&id=${id}`;
-    console.log("[Taskbar Lyrics] 歌词请求 URL:", url);
     return fetchJson(url, signal);
 }
 
@@ -241,18 +273,20 @@ function parseKlyric(klyricText: string): Map<number, WordTiming[]> {
         if (!tags.length) {
             continue;
         }
-        const words: WordTiming[] = [];
+        const raw: Array<{ text: string; start: number; duration: number }> = [];
         for (let i = 0; i < tags.length; i++) {
-            // MiniLyrics absolute 模式：字时间直接用绝对毫秒（不减行首）。
-            // 行时间也是绝对毫秒，查找时统一用绝对时间二分，避免基准不一致。
-            const start = Number(tags[i][1]) / 1000;
             const textStart = tags[i].index! + tags[i][0].length;
             const textEnd = i + 1 < tags.length ? tags[i + 1].index! : rest.length;
             const text = rest.slice(textStart, textEnd).trim();
             if (text) {
-                words.push({ text, start });
+                raw.push({
+                    text,
+                    start: Number(tags[i][1]) / 1000,
+                    duration: Number(tags[i][2]) / 1000,
+                });
             }
         }
+        const words = absoluteWords(lineTime, raw);
         if (words.length) {
             map.set(lineTime, words);
         }
@@ -265,13 +299,6 @@ async function getLyric(id: number, signal?: AbortSignal): Promise<LyricLine[]> 
         // 取原始歌词数据（RNP 同款 fetch，客户端环境内带 cookie）
 
         const lyric = await requestLyricEapi(id, signal);
-        console.log(
-            "[Taskbar Lyrics] 歌词原始数据:",
-            `lrc=${lyric?.lrc?.lyric?.length ?? 0}`,
-            `klyric=${lyric?.klyric?.lyric?.length ?? 0}`,
-            `yrc=${lyric?.yrc?.lyric?.length ?? 0}`,
-            `tlyric=${lyric?.tlyric?.lyric?.length ?? 0}`,
-        );
 
         // 2. 逐字歌词：用 yrc 的行时间直接构造歌词行（行时间/字时间同源，都是绝对秒），
         //    与 channel 播放进度同基准，杜绝错位。
@@ -289,10 +316,6 @@ async function getLyric(id: number, signal?: AbortSignal): Promise<LyricLine[]> 
                 wordMap.set(time, words);
             }
         }
-        console.log(
-            `[Taskbar Lyrics] 逐字解析: wordMap=${wordMap.size} (yrc新=${yrcNewMap.size}, yrc老=${yrcOldMap.size}, klyric=${klyricMap.size})`,
-        );
-
         if (wordMap.size > 0) {
             const translations = parseLyric(lyric.tlyric?.lyric ?? "");
             const lines: LyricLine[] = [];
@@ -311,7 +334,6 @@ async function getLyric(id: number, signal?: AbortSignal): Promise<LyricLine[]> 
                 lines.push({ time, text, translation, words });
             }
             lines.sort((a, b) => a.time - b.time);
-            console.log(`[Taskbar Lyrics] 使用 yrc 同源歌词，${lines.length} 行`);
             return lines;
         }
 
@@ -374,6 +396,8 @@ function toSeconds(value: number, duration?: number): number {
 export interface ActiveChar {
     offset: number;
     length: number;
+    /** 当前字的演唱进度 0~1，用于字与字之间的辉光连续过渡 */
+    progress?: number;
 }
 
 export type LyricCallback = (
@@ -422,7 +446,6 @@ export class LyricObserver {
             this.tryHookChannel();
         }
         if (this.channelHooked) {
-            console.log("[Taskbar Lyrics] 使用 channel 事件驱动播放状态");
             const playing = this.getPlaying();
             if (playing) {
                 this.lastTime = playing.time;
@@ -434,7 +457,6 @@ export class LyricObserver {
                 }
             }
         } else {
-            console.log("[Taskbar Lyrics] channel 不可用，使用轮询获取播放状态");
             this.tick();
             this.timer = window.setInterval(() => this.tick(), 200);
         }
@@ -749,6 +771,17 @@ export class LyricObserver {
             }
         }
         const wordIndex = Math.max(0, lo - 1);
+        const wordProgress = (index: number): number => {
+            const word = words[index];
+            const nextStart = words[index + 1]?.start;
+            const duration = word.duration > 0
+                ? word.duration
+                : (nextStart ?? word.start + 0.5) - word.start;
+            if (duration <= 0) {
+                return 1;
+            }
+            return Math.max(0, Math.min(1, (currentTime - word.start) / duration));
+        };
 
         // 定位当前字在 line.text 中的 UTF-16 偏移。
         // yrc 的逐字文本按顺序拼接通常等于 line.text，因此按累积长度定位最可靠；
@@ -760,7 +793,7 @@ export class LyricObserver {
             for (let i = 0; i < wordIndex; i++) {
                 offset += lengthOf(i);
             }
-            return { offset, length: lengthOf(wordIndex) };
+            return { offset, length: lengthOf(wordIndex), progress: wordProgress(wordIndex) };
         }
 
         // 回退：逐字 indexOf，带首尾空格容错
@@ -788,7 +821,7 @@ export class LyricObserver {
         }
         const located = locate(words[wordIndex].text, offset);
         if (located) {
-            return located;
+            return { ...located, progress: wordProgress(wordIndex) };
         }
         // 全部匹配失败：按字数比例估算，保证至少有个高亮位置
         const ratio = words.length > 1 ? wordIndex / words.length : 0;
@@ -797,7 +830,11 @@ export class LyricObserver {
             1,
             Math.min(line.text.length - offsetFallback, lengthOf(wordIndex)),
         );
-        return { offset: offsetFallback, length: lengthFallback };
+        return {
+            offset: offsetFallback,
+            length: lengthFallback,
+            progress: wordProgress(wordIndex),
+        };
     }
 
     private emit(currentTime: number, force = false): void {
@@ -833,7 +870,11 @@ export class LyricObserver {
             this.seekSuppressIndex = -1;
         }
 
-        const activeKey = active ? `${active.offset}:${active.length}` : "-1";
+        // 进度按 1/24 量化，既保证过渡连贯，也避免 100ms 定时器每次都触发 native 调用。
+        const progressKey = active ? Math.round((active.progress ?? 0) * 24) : -1;
+        const activeKey = active
+            ? `${active.offset}:${active.length}:${progressKey}`
+            : "-1";
         if (force || currentIndex !== this.lastIndex || activeKey !== this.lastActiveKey) {
             this.lastIndex = currentIndex;
             this.lastActiveKey = activeKey;

@@ -40,13 +40,22 @@ export const TASKBAR_WINDOW_ALIGNMENT = Object.freeze({
     RIGHT: 3,
 } as const);
 
+/** 歌词高亮效果：范围与表现方式合并为单一选项 */
+export const KARAOKE_EFFECT = Object.freeze({
+    NONE: 0,
+    GRADIENT_COVER: 2,
+    OUTLINE_CHARACTER: 3,
+    OUTLINE_COVER: 4,
+    SCALE_SHADOW_CHARACTER: 5,
+    SCALE_SHADOW_COVER: 6,
+} as const);
+
 export interface PluginConfig {
     font_family: string;
     margin_left: number;
     margin_right: number;
     line_spacing: number;
-    karaoke_enabled: boolean;
-    karaoke_glow: number;
+    karaoke_effect: number;
     window_alignment: number;
     color_primary: number;
     size_primary: number;
@@ -69,8 +78,7 @@ export const DEFAULT_CONFIG: PluginConfig = {
     margin_left: 0,
     margin_right: 0,
     line_spacing: 0,
-    karaoke_enabled: true,
-    karaoke_glow: 40,
+    karaoke_effect: KARAOKE_EFFECT.GRADIENT_COVER,
     window_alignment: TASKBAR_WINDOW_ALIGNMENT.LEFT,
     color_primary: 0xffffffff,
     size_primary: 18,
@@ -140,16 +148,49 @@ export async function restoreConfigFromFile(): Promise<void> {
                 plugin.setConfig(key, data[key] as PluginConfig[keyof PluginConfig]);
             }
         }
+        const legacy = data as unknown as {
+            karaoke_enabled?: boolean;
+            karaoke_mode?: number;
+            karaoke_effect?: number;
+        };
+        // 旧配置同时有 karaoke_mode / karaoke_effect：合并映射到新单一选项。
+        if (legacy.karaoke_mode !== undefined) {
+            const oldMode = legacy.karaoke_mode;
+            const oldEffect = legacy.karaoke_effect ?? 0;
+            if (oldMode === 0) {
+                config.karaoke_effect = KARAOKE_EFFECT.NONE;
+            } else if (oldEffect === 3) {
+                config.karaoke_effect = oldMode === 2
+                    ? KARAOKE_EFFECT.OUTLINE_COVER
+                    : KARAOKE_EFFECT.OUTLINE_CHARACTER;
+            } else if (oldEffect === 4) {
+                config.karaoke_effect = oldMode === 2
+                    ? KARAOKE_EFFECT.SCALE_SHADOW_COVER
+                    : KARAOKE_EFFECT.SCALE_SHADOW_CHARACTER;
+            } else {
+                config.karaoke_effect = KARAOKE_EFFECT.GRADIENT_COVER;
+            }
+        } else if (typeof legacy.karaoke_enabled === "boolean") {
+            config.karaoke_effect = legacy.karaoke_enabled
+                ? KARAOKE_EFFECT.GRADIENT_COVER
+                : KARAOKE_EFFECT.NONE;
+        }
+        // 已删除的渐变逐字迁移到渐变覆盖。
+        if (config.karaoke_effect === 1) {
+            config.karaoke_effect = KARAOKE_EFFECT.GRADIENT_COVER;
+        }
     }
     fileConfigReady = true;
+    writeConfigFile();
     syncAllConfig();
     updateConfig();
 }
 
-/** 写入单个配置项并同步到 C++ 窗口 */
-function writeConfig<K extends keyof PluginConfig>(key: K, value: PluginConfig[K]): void {
-    plugin.setConfig(key, value);
-    writeConfigFile();
+/** 只同步单个配置项到 C++ 窗口，不触碰持久化文件 */
+function pushConfigToNative<K extends keyof PluginConfig>(
+    key: K,
+    value: PluginConfig[K],
+): void {
     try {
         betterncm_native.native_plugin.call("taskbar_lyrics.config", [
             key,
@@ -158,6 +199,13 @@ function writeConfig<K extends keyof PluginConfig>(key: K, value: PluginConfig[K
     } catch (error) {
         console.error("[Taskbar Lyrics] 同步配置到 native 失败:", error);
     }
+}
+
+/** 写入单个配置项并同步到 C++ 窗口 */
+function writeConfig<K extends keyof PluginConfig>(key: K, value: PluginConfig[K]): void {
+    plugin.setConfig(key, value);
+    writeConfigFile();
+    pushConfigToNative(key, value);
 }
 
 /** 可读写配置代理：读取走 getConfig，写入走 setConfig 并同步 native */
@@ -191,13 +239,13 @@ export const config: PluginConfig = new Proxy(
  */
 export function syncAllConfig(): void {
     for (const key of Object.keys(DEFAULT_CONFIG) as (keyof PluginConfig)[]) {
-        writeConfig(key, readConfig(key));
+        pushConfigToNative(key, readConfig(key));
     }
 }
 
 /** 记录最近一次发送的歌词和高亮位置，避免逐字更新时重复推送相同配置 */
 const lastLyrics = { primary: " ", secondary: " " };
-const lastActive = { offset: -1, length: 0 };
+const lastActive = { offset: -1, length: 0, progress: 0 };
 
 /** 通知 C++ 窗口配置已更新：先更新布局，再补发当前歌词强制重绘。 */
 export function updateConfig(): void {
@@ -224,13 +272,19 @@ export function updateLyrics(
 ): void {
     const nextPrimary = primary || " ";
     const nextSecondary = secondary || " ";
-    const nextOffset = active && config.karaoke_enabled ? active.offset : -1;
-    const nextLength = active && config.karaoke_enabled ? active.length : 0;
+    const nextOffset = active && config.karaoke_effect !== KARAOKE_EFFECT.NONE ? active.offset : -1;
+    const nextLength = active && config.karaoke_effect !== KARAOKE_EFFECT.NONE ? active.length : 0;
+    const nextProgress =
+        active && config.karaoke_effect !== KARAOKE_EFFECT.NONE
+            ? Math.max(0, Math.min(1000, Math.round((active.progress ?? 0) * 1000)))
+            : 0;
 
     const lyricsChanged =
         lastLyrics.primary !== nextPrimary || lastLyrics.secondary !== nextSecondary;
     const activeChanged =
-        lastActive.offset !== nextOffset || lastActive.length !== nextLength;
+        lastActive.offset !== nextOffset ||
+        lastActive.length !== nextLength ||
+        lastActive.progress !== nextProgress;
     if (!lyricsChanged && !activeChanged) {
         return;
     }
@@ -239,6 +293,7 @@ export function updateLyrics(
     lastLyrics.secondary = nextSecondary;
     lastActive.offset = nextOffset;
     lastActive.length = nextLength;
+    lastActive.progress = nextProgress;
 
     try {
         const native = betterncm_native.native_plugin;
@@ -249,6 +304,7 @@ export function updateLyrics(
         if (activeChanged) {
             native.call("taskbar_lyrics.config", ["active_offset", String(nextOffset)]);
             native.call("taskbar_lyrics.config", ["active_length", String(nextLength)]);
+            native.call("taskbar_lyrics.config", ["active_progress", String(nextProgress)]);
         }
         if (lyricsChanged) {
             native.call("taskbar_lyrics.update", []);

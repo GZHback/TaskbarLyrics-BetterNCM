@@ -16,6 +16,18 @@ private:
     static constexpr auto REDRAW_MESSAGE = WM_APP + 2;
     static constexpr auto ANIMATION_TIMER = 1;
 
+    static void reassertTopmost(const HWND hwnd) {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        );
+    }
+
     static LRESULT CALLBACK WindowProc(const HWND hwnd, const UINT message, const WPARAM wParam, const LPARAM lParam) {
         if (message == WM_CREATE) {
             const auto create = reinterpret_cast<LPCREATESTRUCT>(lParam);
@@ -89,7 +101,14 @@ private:
             }
             case REDRAW_MESSAGE: {
                 this->redrawPending.store(false, std::memory_order_release);
+                reassertTopmost(hwnd);
                 InvalidateRect(hwnd, nullptr, false);
+                break;
+            }
+            case WM_ACTIVATEAPP: {
+                if (wParam != 0) {
+                    reassertTopmost(hwnd);
+                }
                 break;
             }
             case WM_TIMER: {
@@ -140,9 +159,13 @@ private:
             case TASKBAR_WINDOW_ALIGNMENT::TASKBAR_WINDOW_ALIGNMENT_AUTO: [[fallthrough]];
             case TASKBAR_WINDOW_ALIGNMENT::TASKBAR_WINDOW_ALIGNMENT_LEFT: {
                 if (Registry::isTaskbarCentered()) {
-                    // 居中任务栏的空白区在图标组左侧；widgets 按钮也属于图标组，
-                    // 不能再按 widgets 右边缘偏移，否则计算出的宽度会变成负数。
+                    // 空白区在图标组左侧；新版任务栏可能把小组件放在最左边，
+                    // 这时歌词窗口要从小组件右边缘开始，避免遮住它。
                     width += taskListRect.left;
+                    if (widgetsButtonRect.right > widgetsButtonRect.left &&
+                        widgetsButtonRect.right < taskListRect.left) {
+                        offset += widgetsButtonRect.right;
+                    }
                     break;
                 }
                 [[fallthrough]];
@@ -197,14 +220,15 @@ public:
         const auto dll_instance = GetModuleHandle(nullptr);
         const auto class_name = L"taskbar_lyrics";
         this->taskbarCreatedMessage = RegisterWindowMessage(L"TaskbarCreated");
-        RegisterClassEx(new WNDCLASSEX{
+        const WNDCLASSEX window_class{
             .cbSize = sizeof(WNDCLASSEX),
             .lpfnWndProc = Window::WindowProc,
             .hInstance = dll_instance,
             .lpszClassName = class_name,
-        });
+        };
+        RegisterClassEx(&window_class);
         CreateWindowEx(
-            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
             class_name,
             nullptr,
             WS_POPUP | WS_DISABLED,
@@ -212,7 +236,7 @@ public:
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            nullptr,
+            Taskbar::getHWND(),
             nullptr,
             dll_instance,
             this

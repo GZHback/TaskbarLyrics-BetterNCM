@@ -13,6 +13,7 @@ import {
     DWRITE_FONT_STYLE,
     DWRITE_FONT_WEIGHT,
     DWRITE_TEXT_ALIGNMENT,
+    KARAOKE_EFFECT,
     TASKBAR_WINDOW_ALIGNMENT,
     updateConfig,
 } from "../config";
@@ -447,24 +448,24 @@ function buildContent(container: HTMLElement): void {
     );
     container.appendChild(
         createRow(
-            "font",
-            "逐字高亮",
-            "当前唱到的字高亮发光（卡拉OK，仅逐字歌词可用）",
-            createSwitch(config.karaoke_enabled, (value) => {
-                config.karaoke_enabled = value;
-                updateConfig();
-            }),
-        ),
-    );
-    container.appendChild(
-        createRow(
             "weight",
-            "光晕强度",
-            "逐字高亮的光晕强弱",
-            createSlider(config.karaoke_glow, 0, 100, 5, (value) => {
-                config.karaoke_glow = value;
-                updateConfig();
-            }),
+            "歌词高亮效果",
+            "无 / 渐变覆盖 / 描边高亮 / 放大阴影",
+            createSelect(
+                {
+                    [KARAOKE_EFFECT.NONE]: "无",
+                    [KARAOKE_EFFECT.GRADIENT_COVER]: "渐变覆盖",
+                    [KARAOKE_EFFECT.OUTLINE_CHARACTER]: "描边高亮（逐字式）",
+                    [KARAOKE_EFFECT.OUTLINE_COVER]: "描边高亮（覆盖式）",
+                    [KARAOKE_EFFECT.SCALE_SHADOW_CHARACTER]: "放大阴影（逐字式）",
+                    [KARAOKE_EFFECT.SCALE_SHADOW_COVER]: "放大阴影（覆盖式）",
+                },
+                config.karaoke_effect,
+                (value) => {
+                    config.karaoke_effect = parseInt(value, 10);
+                    updateConfig();
+                },
+            ),
         ),
     );
     container.appendChild(

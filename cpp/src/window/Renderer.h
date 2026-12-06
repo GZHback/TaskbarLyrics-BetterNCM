@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11.h>
 #include <d2d1.h>
+#include <d2d1effects.h>
 #include <dwrite.h>
 #include <dcomp.h>
 #include <dxgi.h>
@@ -20,8 +21,10 @@ private:
     };
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice{};
-    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory{};
-    Microsoft::WRL::ComPtr<ID2D1RenderTarget> d2dRenderTarget{};
+    Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory{};
+    Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice{};
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dRenderTarget{};
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> d2dBitmap{};
     Microsoft::WRL::ComPtr<IDWriteFactory> dwriteFactory{};
     Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory{};
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice{};
@@ -57,7 +60,11 @@ private:
             nullptr,
             nullptr
         );
+        this->d3dDevice.As(&this->dxgiDevice);
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&this->d2dFactory));
+        if (this->d2dFactory && this->dxgiDevice) {
+            this->d2dFactory->CreateDevice(this->dxgiDevice.Get(), &this->d2dDevice);
+        }
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(this->dwriteFactory), &this->dwriteFactory);
     }
 
@@ -73,7 +80,6 @@ private:
             .AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED,
         };
         CreateDXGIFactory(IID_PPV_ARGS(&this->dxgiFactory));
-        this->d3dDevice.As(&this->dxgiDevice);
         this->dxgiFactory->CreateSwapChainForComposition(this->dxgiDevice.Get(), &desc, nullptr, &this->dxgiSwapChain);
     }
 
@@ -87,23 +93,30 @@ private:
 
     bool createRenderTarget() {
         this->dxgiSurface.Reset();
+        this->d2dBitmap.Reset();
         this->d2dRenderTarget.Reset();
-        if (!this->dxgiSwapChain || !this->d2dFactory || this->renderWidth == 0 || this->renderHeight == 0) {
+        if (!this->dxgiSwapChain || !this->d2dDevice || this->renderWidth == 0 || this->renderHeight == 0) {
             return false;
         }
         if (FAILED(this->dxgiSwapChain->GetBuffer(0, IID_PPV_ARGS(&this->dxgiSurface))) || !this->dxgiSurface) {
             return false;
         }
-        return SUCCEEDED(this->d2dFactory->CreateDxgiSurfaceRenderTarget(
-            this->dxgiSurface.Get(),
-            D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                (float)this->renderDpi,
-                (float)this->renderDpi
-            ),
-            &this->d2dRenderTarget
-        )) && this->d2dRenderTarget;
+        Microsoft::WRL::ComPtr<ID2D1DeviceContext> context{};
+        if (FAILED(this->d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context)) || !context) {
+            return false;
+        }
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            (float)this->renderDpi,
+            (float)this->renderDpi
+        );
+        if (FAILED(context->CreateBitmapFromDxgiSurface(this->dxgiSurface.Get(), &props, &this->d2dBitmap)) || !this->d2dBitmap) {
+            return false;
+        }
+        context->SetTarget(this->d2dBitmap.Get());
+        this->d2dRenderTarget = context;
+        return true;
     }
 
 public:
@@ -115,13 +128,14 @@ public:
     }
 
     void onSize(const UINT width, const UINT height, const UINT dpi) {
-        if (width == 0 || height == 0 || !this->dxgiSwapChain || !this->d2dFactory) {
+        if (width == 0 || height == 0 || !this->dxgiSwapChain || !this->d2dDevice) {
             return;
         }
         this->renderWidth = width;
         this->renderHeight = height;
         this->renderDpi = dpi;
         this->dxgiSurface.Reset();
+        this->d2dBitmap.Reset();
         this->d2dRenderTarget.Reset();
         if (SUCCEEDED(this->dxgiSwapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
             this->createRenderTarget();
@@ -172,6 +186,7 @@ public:
 
         Lyrics lyrics{
             this->d2dRenderTarget.Get(),
+            this->d2dDevice.Get(),
             this->dwriteFactory.Get()
         };
         this->d2dRenderTarget->BeginDraw();
