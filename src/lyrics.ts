@@ -1,10 +1,11 @@
 /**
  * 歌词获取、解析与播放进度监听。
  *
- * 播放状态获取采用双通道策略：
- * 1. 首选网易云内部的 `channel.registerCall("audioplayer.onLoad"/"audioplayer.onPlayProgress")`
- *    事件（旧版 Taskbar-Lyrics 长期验证的方式，跨网易云版本稳定）；
- * 2. 若 channel 不可用，则回退到轮询 `betterncm.ncm.getPlayingSong()`。
+ * 播放状态优先通过网易云内部 channel 事件驱动：
+ * `channel.registerCall("audioplayer.onLoad"/"audioplayer.onPlayProgress"...)`。
+ * channel 路径内绝不调用 `betterncm.ncm.getPlayingSong()`，该接口在部分网易云版本
+ * 上不返回，会导致渲染进程卡死、内存暴涨。
+ * 只有在 channel 不可用时，才回退到轮询 `getPlayingSong()`。
  *
  * 歌词本身通过网易云公开的 HTTP 接口获取。
  */
@@ -42,7 +43,6 @@ interface PlayingInfo {
     /** 当前播放时间（秒） */
     time: number;
 }
-
 const REQUEST_TIMEOUT_MS = 8000;
 const REQUEST_ATTEMPTS = 2;
 
@@ -390,9 +390,9 @@ async function getDetail(id: number, signal?: AbortSignal): Promise<SongDetail> 
     }
 }
 
-// ============ 播放信息规范化（轮询兜底用） ============
+// ============ 播放状态监听 ============
 
-/** 从对象中按候选键顺序取出第一个有限数值 */
+/** 从对象中按候选键顺序取出第一个有限数值（无 channel 时的轮询兜底用） */
 function pickNumber(data: any, keys: string[]): number | undefined {
     for (const key of keys) {
         const value = data?.[key];
@@ -415,7 +415,48 @@ function toSeconds(value: number, duration?: number): number {
     return looksLikeMillis ? value / 1000 : value;
 }
 
-// ============ 播放状态监听 ============
+/**
+ * 从 channel 事件参数中提取歌曲 ID。
+ * 优先取 playId 开头的数字（如 `1461644515_FU38NC`），
+ * 并兼容 info 对象里可能携带的 id 字段。
+ */
+function extractSongId(playId: unknown, info: unknown, extraArgs?: unknown[]): number | undefined {
+    const fromPlayId = String(playId ?? "").match(/^\d+/);
+    if (fromPlayId) {
+        const id = Number(fromPlayId[0]);
+        if (Number.isFinite(id)) {
+            return id;
+        }
+    }
+    const candidates: unknown[] = [
+        info,
+        ...(extraArgs ?? []),
+    ];
+    for (const source of candidates as any[]) {
+        const values = [
+            source?.songId,
+            source?.id,
+            source?.song?.id,
+            source?.track?.id,
+            source?.currentSongId,
+            typeof source === "string" ? source.match(/\d+/)?.[0] : undefined,
+        ];
+        for (const value of values) {
+            const id = Number(value);
+            if (Number.isFinite(id) && id > 0) {
+                return id;
+            }
+        }
+    }
+    const match = String(playId ?? "").match(/\d+/);
+    if (match) {
+        const id = Number(match[0]);
+        if (Number.isFinite(id)) {
+            return id;
+        }
+    }
+    return undefined;
+}
 
 /** 逐字高亮：当前字在歌词文本中的位置信息（UTF-16 码元偏移与长度） */
 export interface ActiveChar {
@@ -448,6 +489,7 @@ export class LyricObserver {
     private lastTime = -1;
     private anchorPerf = 0;
     private lastProgressEmit = 0;
+    private awaitingFirstProgress = false;
     private duration = 0;
     private isPlaying = true;
     /** 拖动进度后的当前句不显示高亮，等下一句再恢复同步 */
@@ -471,20 +513,10 @@ export class LyricObserver {
         if (!this.channelHooked) {
             this.tryHookChannel();
         }
-        if (this.channelHooked) {
-            const playing = this.getPlaying();
-            if (playing) {
-                this.lastTime = playing.time;
-                this.anchorPerf = performance.now();
-                if (playing.id !== this.lastSongId) {
-                    this.lastSongId = playing.id;
-                    this.lastIndex = -1;
-                    this.loadLyric(playing.id, playing.name, playing.artists);
-                }
-            }
-        } else {
-            this.tick();
-            this.timer = window.setInterval(() => this.tick(), 200);
+        if (!this.channelHooked) {
+            // 仅在 channel 不可用时使用轮询兜底；channel 可用时绝不调用 getPlayingSong
+            void this.tick();
+            this.timer = window.setInterval(() => void this.tick(), 200);
         }
         // 50ms 定时器：快节奏段落也能逐字推进，避免一次跨过多个字
         this.wordTimer = window.setInterval(() => {
@@ -514,11 +546,11 @@ export class LyricObserver {
                 return false;
             }
             ch.registerCall("audioplayer.onLoad", (...args: unknown[]) => {
-                this.onChannelLoad(args[0], args[1]);
+                this.onChannelLoad(args[0], args[1], args);
             });
             ch.registerCall("audioplayer.onPlayProgress", (...args: unknown[]) => {
                 if (this.isCurrentPlay(args[0])) {
-                    this.onChannelProgress(args[1]);
+                    this.onChannelProgress(args[1], args[0]);
                 }
             });
             ch.registerCall("audioplayer.onSeek", (...args: unknown[]) => {
@@ -539,44 +571,62 @@ export class LyricObserver {
         }
     }
 
-    /** channel: 歌曲切换 */
-    private onChannelLoad(playId: unknown, info: unknown): void {
+    /** channel: 歌曲切换；不要在这里调用 getPlayingSong，部分版本会卡死 */
+    private onChannelLoad(playId: unknown, info: unknown, extraArgs?: unknown[]): void {
         try {
-            const playing = this.getPlaying();
-            let songId = playing?.id;
-            if (songId === undefined || !Number.isFinite(songId)) {
-                const match = String(playId ?? "").match(/\d+/);
-                songId = match ? Number(match[0]) : undefined;
-            }
-            if (songId === undefined || songId === this.lastSongId) {
-                return;
-            }
-            const duration = Number((info as any)?.duration);
-            this.lastSongId = songId;
-            this.currentPlayId = playId === undefined || playId === null
-                ? null
-                : String(playId);
-            this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-            this.lastIndex = -1;
-            this.lastActiveKey = "-1";
-            this.lastTime = playing?.time ?? 0;
-            this.anchorPerf = performance.now();
-            this.isPlaying = true;
-            this.seekPending = false;
-            this.seekSuppressIndex = -1;
-            this.currentLyric = [];
-            this.loadLyric(songId, playing?.name ?? "加载中...", playing?.artists ?? "");
+            this.activatePlay(playId, info, extraArgs, 0, false);
         } catch (error) {
             console.error("[Taskbar Lyrics] onChannelLoad 出错:", error);
         }
     }
 
+    /**
+     * 根据 playId/info 激活一首歌。
+     * 不调用 getPlayingSong；歌曲名/歌手由 loadLyric 异步查询详情补全。
+     */
+    private activatePlay(
+        playId: unknown,
+        info: unknown,
+        extraArgs: unknown[] | undefined,
+        songTime: number,
+        fromProgress: boolean,
+    ): void {
+        const songId = extractSongId(playId, info, extraArgs);
+        if (songId === undefined || songId === this.lastSongId) {
+            return;
+        }
+        const duration = Number((info as any)?.duration);
+        this.lastSongId = songId;
+        this.currentPlayId = playId === undefined || playId === null
+            ? null
+            : String(playId);
+        this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+        this.lastIndex = -1;
+        this.lastActiveKey = "-1";
+        this.lastTime = songTime;
+        this.anchorPerf = performance.now();
+        this.isPlaying = true;
+        this.seekPending = false;
+        this.seekSuppressIndex = -1;
+        this.awaitingFirstProgress = !fromProgress;
+        this.currentLyric = [];
+        this.loadLyric(songId, "加载中...", "");
+    }
+
     /** 判断事件是否属于当前播放实例，丢弃切歌前后的旧事件 */
     private isCurrentPlay(playId: unknown): boolean {
-        return this.currentPlayId === null ||
+        if (this.currentPlayId === null ||
             playId === undefined ||
             playId === null ||
-            String(playId) === this.currentPlayId;
+            String(playId) === this.currentPlayId) {
+            return true;
+        }
+        // 不同事件里的 playId 字符串格式可能略有差异，再看歌曲 ID 是否一致
+        if (this.lastSongId !== null) {
+            const songId = extractSongId(playId, null);
+            return songId !== undefined && songId === this.lastSongId;
+        }
+        return false;
     }
 
     /** 进度突变记为一次 seek：当前句不再显示逐字高亮，下一句自动恢复 */
@@ -587,6 +637,13 @@ export class LyricObserver {
 
     /** 用真实进度重新锚定；小幅 IPC 抖动不重置锚点，避免高亮来回跳 */
     private setProgressAnchor(currentTime: number): void {
+        if (this.awaitingFirstProgress) {
+            // 歌曲加载后的首个进度直接校准，不当作 seek 抑制当前句高亮
+            this.awaitingFirstProgress = false;
+            this.lastTime = currentTime;
+            this.anchorPerf = performance.now();
+            return;
+        }
         const delta = currentTime - this.lastTime;
         if (this.lastTime >= 0 && delta > -0.25 && delta < 0.05) {
             return;
@@ -646,13 +703,20 @@ export class LyricObserver {
     }
 
     /** channel: 播放进度 */
-    private onChannelProgress(time: unknown): void {
+    private onChannelProgress(time: unknown, playId?: unknown): void {
         try {
             const raw = Number(time);
             if (!Number.isFinite(raw)) {
                 return;
             }
             const currentTime = raw > 3600 ? raw / 1000 : raw;
+            if (playId !== undefined && playId !== null) {
+                const progressSongId = extractSongId(playId, null);
+                if (progressSongId !== undefined && progressSongId !== this.lastSongId) {
+                    // 错过 onLoad（例如播放中才启用插件）时，用进度事件里的 playId 补加载
+                    this.activatePlay(playId, null, undefined, currentTime, true);
+                }
+            }
             this.setProgressAnchor(currentTime);
             // 网易云窗口最小化后浏览器定时器可能被节流，进度事件仍由 native 驱动，
             // 这里主动刷新一次，保证后台也能逐字推进；30ms 节流避免事件过密。
@@ -670,7 +734,7 @@ export class LyricObserver {
         return this.currentLyric.length > 0;
     }
 
-    /** 从 BetterNCM 提供的接口读取并规范化当前播放状态（轮询兜底用） */
+    /** 仅在 channel 不可用时使用的轮询兜底 */
     private getPlaying(): PlayingInfo | null {
         try {
             const raw = betterncm.ncm.getPlayingSong();

@@ -11,6 +11,7 @@ private:
     std::atomic<HWND> hwnd{nullptr};
     std::atomic<bool> layoutPending{false};
     std::atomic<bool> redrawPending{false};
+    std::atomic<ULONGLONG> lastTopmostAt{0};
     UINT taskbarCreatedMessage = 0;
     static constexpr auto LAYOUT_MESSAGE = WM_APP + 1;
     static constexpr auto REDRAW_MESSAGE = WM_APP + 2;
@@ -26,6 +27,17 @@ private:
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
         );
+    }
+
+    /** 重绘时不再每次都 SetWindowPos，按时间节流，避免高频重绘拖慢网易云 */
+    void maybeReassertTopmost(const HWND hwnd) {
+        const auto now = GetTickCount64();
+        const auto last = this->lastTopmostAt.load(std::memory_order_relaxed);
+        if (now - last < 1500) {
+            return;
+        }
+        this->lastTopmostAt.store(now, std::memory_order_relaxed);
+        reassertTopmost(hwnd);
     }
 
     static LRESULT CALLBACK WindowProc(const HWND hwnd, const UINT message, const WPARAM wParam, const LPARAM lParam) {
@@ -101,12 +113,13 @@ private:
             }
             case REDRAW_MESSAGE: {
                 this->redrawPending.store(false, std::memory_order_release);
-                reassertTopmost(hwnd);
+                this->maybeReassertTopmost(hwnd);
                 InvalidateRect(hwnd, nullptr, false);
                 break;
             }
             case WM_ACTIVATEAPP: {
                 if (wParam != 0) {
+                    this->lastTopmostAt.store(GetTickCount64(), std::memory_order_relaxed);
                     reassertTopmost(hwnd);
                 }
                 break;
@@ -209,6 +222,7 @@ private:
                 height,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_SHOWWINDOW
             );
+            this->lastTopmostAt.store(GetTickCount64(), std::memory_order_relaxed);
         }
     }
 
