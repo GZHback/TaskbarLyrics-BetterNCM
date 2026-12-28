@@ -102,6 +102,29 @@ function parseLyric(lyricText: string): LyricLine[] {
     return result.sort((left, right) => left.time - right.time);
 }
 
+const CJK_PATTERN = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
+
+/**
+ * 部分 yrc 会把 2-3 个汉字放进同一个时间标签。
+ * 将这类标签按字符数均分时长，保证覆盖高亮仍然逐字推进。
+ */
+function appendWordTiming(
+    target: Array<{ text: string; start: number; duration: number }>,
+    text: string,
+    start: number,
+    duration: number,
+): void {
+    const chars = Array.from(text);
+    if (chars.length <= 1 || duration <= 0 || !CJK_PATTERN.test(text)) {
+        target.push({ text, start, duration });
+        return;
+    }
+    const step = duration / chars.length;
+    for (let i = 0; i < chars.length; i++) {
+        target.push({ text: chars[i], start: start + step * i, duration: step });
+    }
+}
+
 /**
  * 解析网易云逐字歌词（yrc）。
  *
@@ -138,11 +161,12 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
                 const textEnd = i + 1 < tagA.length ? tagA[i + 1].index! : rest.length;
                 const text = rest.slice(textStart, textEnd).trim();
                 if (text) {
-                    raw.push({
+                    appendWordTiming(
+                        raw,
                         text,
-                        start: Number(tagA[i][1]) / 1000,
-                        duration: Number(tagA[i][2]) / 1000,
-                    });
+                        Number(tagA[i][1]) / 1000,
+                        Number(tagA[i][2]) / 1000,
+                    );
                 }
             }
             words = absoluteWords(lineTime, raw, true);
@@ -158,7 +182,7 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
                 const textEnd = i + 1 < tagB.length ? tagB[i + 1].index! : rest.length;
                 const text = rest.slice(textStart, textEnd).trim();
                 if (text) {
-                    raw.push({ text, start: abs, duration: Math.max(0, next - abs) });
+                    appendWordTiming(raw, text, abs, Math.max(0, next - abs));
                 }
             }
             words = absoluteWords(lineTime, raw, false);
@@ -279,11 +303,12 @@ function parseKlyric(klyricText: string): Map<number, WordTiming[]> {
             const textEnd = i + 1 < tags.length ? tags[i + 1].index! : rest.length;
             const text = rest.slice(textStart, textEnd).trim();
             if (text) {
-                raw.push({
+                appendWordTiming(
+                    raw,
                     text,
-                    start: Number(tags[i][1]) / 1000,
-                    duration: Number(tags[i][2]) / 1000,
-                });
+                    Number(tags[i][1]) / 1000,
+                    Number(tags[i][2]) / 1000,
+                );
             }
         }
         const words = absoluteWords(lineTime, raw);
@@ -422,6 +447,7 @@ export class LyricObserver {
     /** 进度锚点（秒）与对应墙钟时间 */
     private lastTime = -1;
     private anchorPerf = 0;
+    private lastProgressEmit = 0;
     private duration = 0;
     private isPlaying = true;
     /** 拖动进度后的当前句不显示高亮，等下一句再恢复同步 */
@@ -460,13 +486,13 @@ export class LyricObserver {
             this.tick();
             this.timer = window.setInterval(() => this.tick(), 200);
         }
-        // 100ms 定时器：用锚点时间平滑推进逐字高亮
+        // 50ms 定时器：快节奏段落也能逐字推进，避免一次跨过多个字
         this.wordTimer = window.setInterval(() => {
             const currentTime = this.getCurrentTime();
             if (this.isLoaded() && currentTime >= 0) {
                 this.emit(currentTime);
             }
-        }, 100);
+        }, 50);
     }
 
     stop(): void {
@@ -628,6 +654,13 @@ export class LyricObserver {
             }
             const currentTime = raw > 3600 ? raw / 1000 : raw;
             this.setProgressAnchor(currentTime);
+            // 网易云窗口最小化后浏览器定时器可能被节流，进度事件仍由 native 驱动，
+            // 这里主动刷新一次，保证后台也能逐字推进；30ms 节流避免事件过密。
+            const now = performance.now();
+            if (this.isLoaded() && now - this.lastProgressEmit >= 30) {
+                this.lastProgressEmit = now;
+                this.emit(this.getCurrentTime());
+            }
         } catch (error) {
             console.error("[Taskbar Lyrics] onChannelProgress 出错:", error);
         }
@@ -870,7 +903,7 @@ export class LyricObserver {
             this.seekSuppressIndex = -1;
         }
 
-        // 进度按 1/24 量化，既保证过渡连贯，也避免 100ms 定时器每次都触发 native 调用。
+        // 进度按 1/24 量化，既保证过渡连贯，也避免 50ms 定时器每次都触发 native 调用。
         const progressKey = active ? Math.round((active.progress ?? 0) * 24) : -1;
         const activeKey = active
             ? `${active.offset}:${active.length}:${progressKey}`
