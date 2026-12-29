@@ -114,15 +114,54 @@ function appendWordTiming(
     start: number,
     duration: number,
 ): void {
-    const chars = Array.from(text);
+    // Keep trailing spaces on the last timed character instead of treating them
+    // as separate characters, otherwise a token like "来 " would halve the
+    // highlight duration of "来".
+    const trailingSpaces = text.match(/ +$/)?.[0] ?? "";
+    const chars = Array.from(text.slice(0, text.length - trailingSpaces.length));
     if (chars.length <= 1 || duration <= 0 || !CJK_PATTERN.test(text)) {
         target.push({ text, start, duration });
         return;
     }
     const step = duration / chars.length;
     for (let i = 0; i < chars.length; i++) {
-        target.push({ text: chars[i], start: start + step * i, duration: step });
+        target.push({
+            text: i === chars.length - 1 ? chars[i] + trailingSpaces : chars[i],
+            start: start + step * i,
+            duration: step,
+        });
     }
+}
+
+/**
+ * yrc 中既有词尾分隔空格，也有歌词源单独提供的计时空格 token。
+ * 两者相邻时直接拼接会出现双空格，行首/行尾也可能残留分隔空格。
+ * 保留词间空格供显示与高亮定位，但折叠连续空格并去掉首尾空白。
+ */
+function normalizeWordSpacing(words: WordTiming[]): WordTiming[] {
+    const result: WordTiming[] = [];
+    for (const word of words) {
+        let text = word.text.replace(/ +/g, " ");
+        const previousEndsWithSpace =
+            result.length > 0 && result[result.length - 1].text.endsWith(" ");
+        if (!result.length || previousEndsWithSpace) {
+            text = text.replace(/^ +/, "");
+        }
+        if (!text) {
+            continue;
+        }
+        result.push({ ...word, text });
+    }
+    while (result.length) {
+        const last = result[result.length - 1];
+        const text = last.text.replace(/ +$/, "");
+        if (text) {
+            last.text = text;
+            break;
+        }
+        result.pop();
+    }
+    return result;
 }
 
 /**
@@ -159,8 +198,8 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
             for (let i = 0; i < tagA.length; i++) {
                 const textStart = tagA[i].index! + tagA[i][0].length;
                 const textEnd = i + 1 < tagA.length ? tagA[i + 1].index! : rest.length;
-                const text = rest.slice(textStart, textEnd).trim();
-                if (text) {
+                const text = rest.slice(textStart, textEnd);
+                if (text.trim()) {
                     appendWordTiming(
                         raw,
                         text,
@@ -169,7 +208,7 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
                     );
                 }
             }
-            words = absoluteWords(lineTime, raw, true);
+            words = normalizeWordSpacing(absoluteWords(lineTime, raw, true));
         } else {
             // 格式 B：`<mm:ss.xx>` 绝对时间
             const tagB = [...rest.matchAll(/<(\d{1,3}):(\d{1,2}(?:\.\d{1,3})?)>/g)];
@@ -180,12 +219,12 @@ function parseYrc(yrcText: string): Map<number, WordTiming[]> {
                     : abs;
                 const textStart = tagB[i].index! + tagB[i][0].length;
                 const textEnd = i + 1 < tagB.length ? tagB[i + 1].index! : rest.length;
-                const text = rest.slice(textStart, textEnd).trim();
-                if (text) {
+                const text = rest.slice(textStart, textEnd);
+                if (text.trim()) {
                     appendWordTiming(raw, text, abs, Math.max(0, next - abs));
                 }
             }
-            words = absoluteWords(lineTime, raw, false);
+            words = normalizeWordSpacing(absoluteWords(lineTime, raw, false));
         }
         if (words.length) {
             map.set(lineTime, words);
@@ -301,8 +340,8 @@ function parseKlyric(klyricText: string): Map<number, WordTiming[]> {
         for (let i = 0; i < tags.length; i++) {
             const textStart = tags[i].index! + tags[i][0].length;
             const textEnd = i + 1 < tags.length ? tags[i + 1].index! : rest.length;
-            const text = rest.slice(textStart, textEnd).trim();
-            if (text) {
+            const text = rest.slice(textStart, textEnd);
+            if (text.trim()) {
                 appendWordTiming(
                     raw,
                     text,
@@ -311,7 +350,7 @@ function parseKlyric(klyricText: string): Map<number, WordTiming[]> {
                 );
             }
         }
-        const words = absoluteWords(lineTime, raw);
+        const words = normalizeWordSpacing(absoluteWords(lineTime, raw));
         if (words.length) {
             map.set(lineTime, words);
         }
