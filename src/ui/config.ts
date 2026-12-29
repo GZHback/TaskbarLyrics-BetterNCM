@@ -130,15 +130,17 @@ function createRow(
         font-weight: 500;
         color: var(--tl-text);
     `;
-    const subElem = document.createElement("div");
-    subElem.textContent = subtitle;
-    subElem.style.cssText = `
-        font-size: 12px;
-        color: var(--tl-sub-text);
-        margin-top: 3px;
-    `;
     textWrap.appendChild(titleElem);
-    textWrap.appendChild(subElem);
+    if (subtitle) {
+        const subElem = document.createElement("div");
+        subElem.textContent = subtitle;
+        subElem.style.cssText = `
+            font-size: 12px;
+            color: var(--tl-sub-text);
+            margin-top: 3px;
+        `;
+        textWrap.appendChild(subElem);
+    }
     row.appendChild(textWrap);
 
     const controlWrap = document.createElement("div");
@@ -433,13 +435,13 @@ function buildContent(container: HTMLElement): void {
     // 通用设置
     container.appendChild(createSectionTitle("通用设置"));
     container.appendChild(
-        createRow("font", "字体", "歌词文本使用的字体家族", fontSelect),
+        createRow("font", "字体", "", fontSelect),
     );
     container.appendChild(
         createRow(
             "size",
             "行间距",
-            "主歌词与副歌词之间的间距",
+            "",
             createSlider(config.line_spacing, -10, 20, 1, (value) => {
                 config.line_spacing = value;
                 updateConfig();
@@ -450,7 +452,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "weight",
             "歌词高亮效果",
-            "无 / 渐变覆盖 / 描边高亮 / 放大阴影",
+            "",
             createSelect(
                 {
                     [KARAOKE_EFFECT.NONE]: "无",
@@ -472,7 +474,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "margin-left",
             "左边距",
-            "歌词窗口左侧留出的空白距离（像素）",
+            "",
             createNumberInput(config.margin_left, (value) => {
                 config.margin_left = value;
                 updateConfig();
@@ -483,7 +485,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "margin-right",
             "右边距",
-            "歌词窗口右侧留出的空白距离（像素）",
+            "",
             createNumberInput(config.margin_right, (value) => {
                 config.margin_right = value;
                 updateConfig();
@@ -494,7 +496,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "align-window",
             "窗口对齐方式",
-            "歌词窗口在任务栏上的排布位置",
+            "",
             createSelect(
                 {
                     [TASKBAR_WINDOW_ALIGNMENT.AUTO]: "自动",
@@ -516,7 +518,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "color",
             "颜色",
-            "主要歌词的颜色与不透明度",
+            "",
             createColorPicker(config.color_primary, (value) => {
                 config.color_primary = value;
                 updateConfig();
@@ -527,7 +529,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "size",
             "字体大小",
-            "主要歌词的字号（像素）",
+            "",
             createNumberInput(config.size_primary, (value) => {
                 config.size_primary = value;
                 updateConfig();
@@ -538,7 +540,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "weight",
             "字体粗细",
-            "主要歌词的笔画粗细",
+            "",
             createSelect(
                 {
                     [DWRITE_FONT_WEIGHT.THIN]: "极细",
@@ -563,7 +565,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "slope",
             "字体样式",
-            "正常 / 斜体 / 强制倾斜",
+            "",
             createSelect(
                 {
                     [DWRITE_FONT_STYLE.NORMAL]: "正常",
@@ -582,7 +584,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "underline",
             "下划线",
-            "为主要歌词添加下划线",
+            "",
             createSwitch(config.underline_primary, (value) => {
                 config.underline_primary = value;
                 updateConfig();
@@ -593,7 +595,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "strike",
             "删除线",
-            "为主要歌词添加删除线",
+            "",
             createSwitch(config.strikethrough_primary, (value) => {
                 config.strikethrough_primary = value;
                 updateConfig();
@@ -604,7 +606,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "align",
             "文本对齐",
-            "主要歌词在窗口内的对齐方向",
+            "",
             createSelect(
                 {
                     [DWRITE_TEXT_ALIGNMENT.LEADING]: "左对齐",
@@ -627,7 +629,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "color",
             "颜色",
-            "次要歌词（翻译或下一句）的颜色与不透明度",
+            "",
             createColorPicker(config.color_secondary, (value) => {
                 config.color_secondary = value;
                 updateConfig();
@@ -638,7 +640,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "size",
             "字体大小",
-            "次要歌词的字号（像素）",
+            "",
             createNumberInput(config.size_secondary, (value) => {
                 config.size_secondary = value;
                 updateConfig();
@@ -649,7 +651,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "weight",
             "字体粗细",
-            "次要歌词的笔画粗细",
+            "",
             createSelect(
                 {
                     [DWRITE_FONT_WEIGHT.THIN]: "极细",
@@ -674,7 +676,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "slope",
             "字体样式",
-            "正常 / 斜体 / 强制倾斜",
+            "",
             createSelect(
                 {
                     [DWRITE_FONT_STYLE.NORMAL]: "正常",
@@ -693,7 +695,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "underline",
             "下划线",
-            "为次要歌词添加下划线",
+            "",
             createSwitch(config.underline_secondary, (value) => {
                 config.underline_secondary = value;
                 updateConfig();
@@ -704,7 +706,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "strike",
             "删除线",
-            "为次要歌词添加删除线",
+            "",
             createSwitch(config.strikethrough_secondary, (value) => {
                 config.strikethrough_secondary = value;
                 updateConfig();
@@ -715,7 +717,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "align",
             "文本对齐",
-            "次要歌词在窗口内的对齐方向",
+            "",
             createSelect(
                 {
                     [DWRITE_TEXT_ALIGNMENT.LEADING]: "左对齐",
@@ -826,7 +828,7 @@ function buildContent(container: HTMLElement): void {
         createRow(
             "info",
             "插件版本",
-            "BetterNCM 扩展 · Windows 11 21H2+ · 支持逐字歌词",
+            "BetterNCM 扩展 · Windows 11 · 逐字歌词",
             versionBadge,
         ),
     );

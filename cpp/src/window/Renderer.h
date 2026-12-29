@@ -35,6 +35,9 @@ private:
     Microsoft::WRL::ComPtr<IDCompositionVisual> dcompVisual{};
     LyricGroup previousLyrics{};
     LyricGroup currentLyrics{};
+    // 持久化歌词渲染器：复用 glow 位图、D2D 设备上下文、模糊效果与文本格式，
+    // 避免每帧重建造成的 D3D/D2D 资源抖动和内存占用上升。
+    Lyrics lyrics{};
     std::chrono::steady_clock::time_point transitionStart{};
     bool lyricsInitialized = false;
     bool animating = false;
@@ -43,6 +46,7 @@ private:
     UINT renderWidth = 0;
     UINT renderHeight = 0;
     UINT renderDpi = 96;
+    ULONGLONG lastRecoverAt = 0;
 
     static constexpr auto transitionDuration = std::chrono::milliseconds(260);
     static constexpr auto transitionDistance = 10.f;
@@ -92,6 +96,7 @@ private:
     }
 
     bool createRenderTarget() {
+        this->lyrics.resetCache();
         this->dxgiSurface.Reset();
         this->d2dBitmap.Reset();
         this->d2dRenderTarget.Reset();
@@ -134,6 +139,7 @@ public:
         this->renderWidth = width;
         this->renderHeight = height;
         this->renderDpi = dpi;
+        this->lyrics.resetCache();
         this->dxgiSurface.Reset();
         this->d2dBitmap.Reset();
         this->d2dRenderTarget.Reset();
@@ -184,11 +190,11 @@ public:
             this->lyricsInitialized = true;
         }
 
-        Lyrics lyrics{
+        this->lyrics.bind(
             this->d2dRenderTarget.Get(),
             this->d2dDevice.Get(),
             this->dwriteFactory.Get()
-        };
+        );
         this->d2dRenderTarget->BeginDraw();
         this->d2dRenderTarget->Clear();
 
@@ -203,14 +209,14 @@ public:
 
             const auto remaining = 1.f - progress;
             const auto eased = 1.f - remaining * remaining * remaining;
-            lyrics.onDraw(
+            this->lyrics.onDraw(
                 this->previousLyrics.primary,
                 this->previousLyrics.secondary,
                 1.f - eased,
                 -this->direction * transitionDistance * eased,
                 -2.f * eased
             );
-            lyrics.onDraw(
+            this->lyrics.onDraw(
                 this->currentLyrics.primary,
                 this->currentLyrics.secondary,
                 eased,
@@ -218,14 +224,20 @@ public:
                 2.f * (1.f - eased)
             );
         } else {
-            lyrics.onDraw(this->currentLyrics.primary, this->currentLyrics.secondary);
+            this->lyrics.onDraw(this->currentLyrics.primary, this->currentLyrics.secondary);
         }
 
         const auto drawResult = this->d2dRenderTarget->EndDraw();
         if (FAILED(drawResult)) {
             this->animating = false;
-            if (this->createRenderTarget() && this->window != nullptr) {
-                InvalidateRect(this->window, nullptr, false);
+            // 限制失败恢复频率，避免 EndDraw 持续失败时陷入
+            // createRenderTarget + InvalidateRect 的高频死循环拖死桌面
+            const auto now = GetTickCount64();
+            if (now - this->lastRecoverAt >= 1000) {
+                this->lastRecoverAt = now;
+                if (this->createRenderTarget() && this->window != nullptr) {
+                    InvalidateRect(this->window, nullptr, false);
+                }
             }
             return;
         }

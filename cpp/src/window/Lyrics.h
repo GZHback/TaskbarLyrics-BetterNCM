@@ -25,12 +25,39 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout2{};
     DWRITE_TEXT_METRICS metrics1{};
     DWRITE_TEXT_METRICS metrics2{};
+    std::wstring formatKey{};
 
 public:
+    Lyrics() = default;
+
     Lyrics(ID2D1DeviceContext *render, ID2D1Device *device, IDWriteFactory *dwrite) {
+        this->bind(render, device, dwrite);
+    }
+
+    /** 绑定当前渲染目标与设备，供持久实例跨帧复用。 */
+    void bind(ID2D1DeviceContext *render, ID2D1Device *device, IDWriteFactory *dwrite) {
+        if (this->device != device || this->render != render) {
+            // 设备或渲染目标上下文变化时，旧的 D2D 资源缓存全部失效。
+            // 模糊 Effect 挂创建它的设备上下文，上下文重建后继续复用会导致
+            // EndDraw 失败并陷入反复重建渲染目标的死循环。
+            this->resetCache();
+        }
         this->render = render;
         this->device = device;
         this->dwrite = dwrite;
+    }
+
+    /** 释放所有与设备/上下文绑定的缓存资源。 */
+    void resetCache() {
+        this->glowContext.Reset();
+        this->glowBitmap.Reset();
+        this->glowBlurSoft.Reset();
+        this->glowBlurTight.Reset();
+        this->format1.Reset();
+        this->format2.Reset();
+        this->formatKey.clear();
+        this->layout1.Reset();
+        this->layout2.Reset();
     }
 
     void onDraw(
@@ -44,8 +71,6 @@ public:
             return;
         }
 
-        this->format1.Reset();
-        this->format2.Reset();
         this->layout1.Reset();
         this->layout2.Reset();
 
@@ -54,10 +79,19 @@ public:
         const auto primaryText = primary.empty() ? std::wstring(L" ") : primary;
         const auto secondaryText = secondary.empty() ? std::wstring(L" ") : secondary;
 
+        const auto makeFormatKey = [&](const std::wstring &fontFamily) {
+            return fontFamily
+                + L"|" + std::to_wstring(snapshot.weight_primary)
+                + L"|" + std::to_wstring((int)snapshot.slope_primary)
+                + L"|" + std::to_wstring(snapshot.size_primary)
+                + L"|" + std::to_wstring(snapshot.weight_secondary)
+                + L"|" + std::to_wstring((int)snapshot.slope_secondary)
+                + L"|" + std::to_wstring(snapshot.size_secondary);
+        };
         const auto createFormats = [&](const std::wstring &fontFamily) {
             this->format1.Reset();
             this->format2.Reset();
-            return SUCCEEDED(this->dwrite->CreateTextFormat(
+            const auto ok = SUCCEEDED(this->dwrite->CreateTextFormat(
                 fontFamily.data(),
                 nullptr,
                 snapshot.weight_primary,
@@ -76,10 +110,18 @@ public:
                 L"zh-CN",
                 &this->format2
             )) && this->format1 && this->format2;
+            if (ok) {
+                this->formatKey = makeFormatKey(fontFamily);
+            }
+            return ok;
         };
 
-        if (!createFormats(snapshot.font_family) && !createFormats(L"Microsoft YaHei UI")) {
-            return;
+        // 字体配置未变化时复用已创建的 TextFormat
+        const auto desiredKey = makeFormatKey(snapshot.font_family);
+        if (desiredKey != this->formatKey || !this->format1 || !this->format2) {
+            if (!createFormats(snapshot.font_family) && !createFormats(L"Microsoft YaHei UI")) {
+                return;
+            }
         }
 
         if (FAILED(this->dwrite->CreateTextLayout(primaryText.data(), (UINT32)primaryText.size(), this->format1.Get(), width, height, &this->layout1)) ||
@@ -156,6 +198,8 @@ public:
             this->glowBitmap->GetPixelSize().height == size.height) {
             return true;
         }
+        // 先解除旧目标，避免设备上下文继续持有旧位图引用
+        this->glowContext->SetTarget(nullptr);
         this->glowBitmap.Reset();
         float dpiX = 96.f;
         float dpiY = 96.f;

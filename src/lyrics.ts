@@ -538,6 +538,8 @@ export class LyricObserver {
     private loadGeneration = 0;
     private loadController: AbortController | null = null;
     private channelHooked = false;
+    private hookTimer: number | null = null;
+    private hookAttempts = 0;
 
     constructor(callback: LyricCallback) {
         this.callback = callback;
@@ -553,9 +555,33 @@ export class LyricObserver {
             this.tryHookChannel();
         }
         if (!this.channelHooked) {
-            // 仅在 channel 不可用时使用轮询兜底；channel 可用时绝不调用 getPlayingSong
-            void this.tick();
-            this.timer = window.setInterval(() => void this.tick(), 200);
+            // channel 可能比插件更晚初始化：先异步重试挂载。
+            // 不在启动时立刻调用 getPlayingSong()，该接口在部分网易云版本
+            // 上不返回，会造成启动即卡死；多次重试仍不可用才降级轮询。
+            this.hookAttempts = 0;
+            this.hookTimer = window.setInterval(() => {
+                if (this.tryHookChannel()) {
+                    this.clearHookTimer();
+                    return;
+                }
+                this.hookAttempts++;
+                if (this.hookAttempts >= 10) {
+                    this.clearHookTimer();
+                    if (this.timer === null) {
+                        void this.tick();
+                        this.timer = window.setInterval(() => {
+                            if (this.channelHooked) {
+                                if (this.timer !== null) {
+                                    clearInterval(this.timer);
+                                    this.timer = null;
+                                }
+                                return;
+                            }
+                            void this.tick();
+                        }, 200);
+                    }
+                }
+            }, 300);
         }
         // 50ms 定时器：快节奏段落也能逐字推进，避免一次跨过多个字
         this.wordTimer = window.setInterval(() => {
@@ -566,7 +592,15 @@ export class LyricObserver {
         }, 50);
     }
 
+    private clearHookTimer(): void {
+        if (this.hookTimer !== null) {
+            clearInterval(this.hookTimer);
+            this.hookTimer = null;
+        }
+    }
+
     stop(): void {
+        this.clearHookTimer();
         if (this.timer !== null) {
             clearInterval(this.timer);
             this.timer = null;
