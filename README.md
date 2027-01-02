@@ -23,6 +23,16 @@
 
 可能存在某些插件与本插件冲突，请尝试将插件更新到最新版。如果还是不行，禁用本插件或者冲突插件后再试。
 
+## 可选扩展（extras）
+
+[`extras/`](./extras/README.md) 提供不由本插件自动加载的可选组件：
+
+- `taskbar-auto-color`：带主开关和两个独立子开关，可按任务栏实际颜色或暗亮色模式自动选择歌词颜色；
+- `lyrics-native-bridge`：BetterNCM 多监听兼容层，避免其他插件覆盖歌词回调；
+- `taskbar-color-only`：独立的 WPF 覆盖层，实现只改变颜色的逐字/逐词高亮。
+
+这些组件不修改本插件的歌词解析、版本号或 native 渲染。构建、安装方式与已知限制见 [`extras/README.md`](./extras/README.md)。
+
 ## 构建（开发者）
 
 ```bash

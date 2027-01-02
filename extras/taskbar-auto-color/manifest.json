@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "name": "Taskbar Lyrics Auto Color",
+  "slug": "TaskbarLyricsAutoColor",
+  "version": "1.3.0",
+  "author": "local compatibility patch",
+  "description": "带主开关和两个独立子开关的任务栏歌词自动配色：按任务栏实际颜色采样，或按暗亮色模式切换，两者可同时开启；关闭后恢复自定义颜色。",
+  "type": "extension",
+  "ncm3-compatible": true,
+  "ncm-version-req": ">= 3.1.20",
+  "betterncm_version": ">= 1.0.0",
+  "injects": {
+    "Main": [
+      {
+        "file": "main.js"
+      }
+    ]
+  }
+}
