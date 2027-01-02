@@ -1,0 +1,63 @@
+name: build-native-color-overlay
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "extras/taskbar-color-only-native/cpp/**"
+      - "extras/taskbar-color-only-native/plugin/**"
+      - ".github/workflows/build-native-color-overlay.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S extras/taskbar-color-only-native/cpp -B build-native-color-overlay -A x64
+
+      - name: Build
+        run: cmake --build build-native-color-overlay --config Release --parallel
+
+      - name: Stage plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'stage-native-color-overlay'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item 'build-native-color-overlay/Release/TaskbarLyricsColorOverlay.exe' $stage
+          Copy-Item 'extras/taskbar-color-only-native/plugin/main.js' $stage
+          Copy-Item 'extras/taskbar-color-only-native/plugin/manifest.json' $stage
+          Compress-Archive -Path "$stage/main.js","$stage/manifest.json","$stage/TaskbarLyricsColorOverlay.exe" `
+            -DestinationPath 'TaskbarLyricsColorOnly-Native.plugin' -Force
+          $exeHash = (Get-FileHash "$stage/TaskbarLyricsColorOverlay.exe" -Algorithm SHA256).Hash
+          $pluginHash = (Get-FileHash 'TaskbarLyricsColorOnly-Native.plugin' -Algorithm SHA256).Hash
+          "$exeHash  TaskbarLyricsColorOverlay.exe" |
+            Set-Content "$stage/TaskbarLyricsColorOverlay.exe.sha256" -Encoding ascii
+          "$pluginHash  TaskbarLyricsColorOnly-Native.plugin" |
+            Set-Content 'TaskbarLyricsColorOnly-Native.plugin.sha256' -Encoding ascii
+          Write-Output "exe sha256=$exeHash"
+          Write-Output "plugin sha256=$pluginHash"
+          Get-ChildItem $stage -File | Select-Object Name,Length
+
+      - name: Upload standalone overlay
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-color-overlay-exe
+          path: |
+            stage-native-color-overlay/TaskbarLyricsColorOverlay.exe
+            stage-native-color-overlay/TaskbarLyricsColorOverlay.exe.sha256
+          if-no-files-found: error
+
+      - name: Upload installable plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-color-overlay-plugin
+          path: |
+            TaskbarLyricsColorOnly-Native.plugin
+            TaskbarLyricsColorOnly-Native.plugin.sha256
+          if-no-files-found: error
