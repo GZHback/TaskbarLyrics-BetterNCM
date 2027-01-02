@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "name": "Taskbar Lyrics Color Only Highlight",
+  "slug": "TaskbarLyricsColorOnly",
+  "version": "1.0.0",
+  "author": "local compatibility patch",
+  "description": "逐字式但只改变颜色：当前正在唱的字/词用正常亮度，其他文字降低透明度；不描边、不放大、不累计渐变。",
+  "type": "extension",
+  "ncm3-compatible": true,
+  "ncm-version-req": ">= 3.1.20",
+  "betterncm_version": ">= 1.0.0",
+  "injects": {
+    "Main": [
+      {
+        "file": "main.js"
+      }
+    ]
+  }
+}

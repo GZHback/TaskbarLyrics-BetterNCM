@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "name": "Lyrics Native Bridge",
+  "slug": "LyricsNativeBridge",
+  "version": "1.0.0",
+  "author": "local compatibility patch",
+  "description": "为原生 BetterNCM 加载器补充官方歌词数据桥接与旧播放栏兼容占位，让 RefinedNowPlaying 和 LyricBar 在网易云音乐 3.1.41 上正常工作。",
+  "type": "extension",
+  "ncm3-compatible": true,
+  "ncm-version-req": ">= 3.1.20",
+  "betterncm_version": ">=1.0.0",
+  "injects": {
+    "Main": [
+      {
+        "file": "main.js"
+      }
+    ]
+  }
+}
