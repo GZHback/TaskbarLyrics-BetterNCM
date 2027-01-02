@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "name": "Taskbar Lyrics Color Only Highlight",
+  "slug": "TaskbarLyricsColorOnly",
+  "version": "2.0.0",
+  "author": "hongdaofthebox",
+  "description": "原生 DirectWrite/Direct2D 纯变色任务栏歌词覆盖层：当前词保持高亮并轻微放大，其余歌词压暗，翻译静态居中；覆盖层挂到任务栏，支持自动启动与健康回退。",
+  "type": "extension",
+  "ncm3-compatible": true,
+  "ncm-version-req": ">= 3.1.20",
+  "betterncm_version": ">= 1.0.0",
+  "injects": {
+    "Main": [
+      {
+        "file": "main.js"
+      }
+    ]
+  }
+}

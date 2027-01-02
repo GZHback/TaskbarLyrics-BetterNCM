@@ -19,6 +19,8 @@
 
 下载 Release 中的 `taskbar_lyrics.plugin`，放入 BetterNCM 插件目录betterncm\plugins中，重启网易云音乐即可。
 
+另有独立可选的原生纯变色覆盖层（不修改主插件、不会被主插件自动加载）：见 [`extras/taskbar-color-only-native`](./extras/taskbar-color-only-native/README.md)。
+
 ## 已知问题
 
 可能存在某些插件与本插件冲突，请尝试将插件更新到最新版。如果还是不行，禁用本插件或者冲突插件后再试。
