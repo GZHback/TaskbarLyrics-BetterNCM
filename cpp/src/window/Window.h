@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <atomic>
+#include <cmath>
 #include "Config.h"
 #include "Taskbar.h"
 #include "Registry.h"
@@ -11,23 +12,17 @@ private:
     std::atomic<HWND> hwnd{nullptr};
     std::atomic<bool> layoutPending{false};
     std::atomic<bool> redrawPending{false};
-    std::atomic<bool> layoutDirty{true};
     std::atomic<ULONGLONG> lastTopmostAt{0};
     UINT taskbarCreatedMessage = 0;
     static constexpr auto LAYOUT_MESSAGE = WM_APP + 1;
     static constexpr auto REDRAW_MESSAGE = WM_APP + 2;
     static constexpr auto ANIMATION_TIMER = 1;
-
-    struct TaskbarGeometry {
-        RECT taskbarFrame{};
-        RECT trayFrame{};
-        RECT widgetsButton{};
-        RECT taskList{};
-    };
-    TaskbarGeometry cachedGeometry{};
-    bool hasCachedGeometry = false;
+    static constexpr float HORIZONTAL_PADDING_DIP = 24.f;
     RECT appliedWindowRect{};
     bool hasAppliedWindowRect = false;
+    LONG appliedRegionLeft = 0;
+    LONG appliedRegionRight = 0;
+    bool hasAppliedRegion = false;
 
     static void reassertTopmost(const HWND hwnd) {
         SetWindowPos(
@@ -66,7 +61,7 @@ private:
 
     LRESULT handleMessage(const HWND hwnd, const UINT message, const WPARAM wParam, const LPARAM lParam) {
         if (this->taskbarCreatedMessage != 0 && message == this->taskbarCreatedMessage) {
-            this->invalidateLayout();
+            this->updateLayout();
             return 0;
         }
         switch (message) {
@@ -81,7 +76,7 @@ private:
                 this->hwnd.store(hwnd, std::memory_order_release);
                 this->renderer.onCreate(hwnd);
                 this->taskbar.initialize();
-                this->taskbar.setListener([this]() { this->invalidateLayout(); });
+                this->taskbar.setListener([this]() { this->updateLayout(); });
                 if (this->layoutPending.exchange(false, std::memory_order_acq_rel)) {
                     PostMessage(hwnd, LAYOUT_MESSAGE, 0, 0);
                 } else {
@@ -111,12 +106,12 @@ private:
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
                     );
                 }
-                this->invalidateLayout();
+                this->updateLayout();
                 break;
             }
             case WM_DISPLAYCHANGE:
             case WM_SETTINGCHANGE: {
-                this->invalidateLayout();
+                this->updateLayout();
                 break;
             }
             case WM_PAINT: {
@@ -127,9 +122,10 @@ private:
                 break;
             }
             case LAYOUT_MESSAGE: {
+                const bool started = this->renderer.startTransition();
                 this->updateWindow();
                 this->layoutPending.store(false, std::memory_order_release);
-                if (this->renderer.startTransition()) {
+                if (started) {
                     SetTimer(hwnd, ANIMATION_TIMER, 16, nullptr);
                 }
                 InvalidateRect(hwnd, nullptr, false);
@@ -153,6 +149,9 @@ private:
                     InvalidateRect(hwnd, nullptr, false);
                     if (!this->renderer.isAnimating()) {
                         KillTimer(hwnd, ANIMATION_TIMER);
+                        // 过渡动画结束后按当前句实际宽度再收缩一次窗口，
+                        // 避免上一句较长时窗口一直保持较大的宽度。
+                        this->updateLayout();
                     }
                 }
                 break;
@@ -175,20 +174,12 @@ private:
             return;
         }
 
-        // 任务栏几何只在布局失效时查询 UIA；普通歌词换行不再跨进程访问任务栏，
-        // 既降低开销，也避免长时间播放后与资源管理器的 UIA 互相等待导致死锁。
-        const auto dirty = this->layoutDirty.exchange(false, std::memory_order_acq_rel);
-        if (dirty || !this->hasCachedGeometry) {
-            this->cachedGeometry.taskbarFrame = this->taskbar.getRectForTaskbarFrame();
-            this->cachedGeometry.trayFrame = this->taskbar.getRectForTrayFrame();
-            this->cachedGeometry.widgetsButton = this->taskbar.getRectForWidgetsButton();
-            this->cachedGeometry.taskList = this->taskbar.getRectForTaskList();
-            this->hasCachedGeometry = true;
-        }
-        const auto taskbarFrame = this->cachedGeometry.taskbarFrame;
-        const auto trayFrameRect = this->cachedGeometry.trayFrame;
-        const auto widgetsButtonRect = this->cachedGeometry.widgetsButton;
-        const auto taskListRect = this->cachedGeometry.taskList;
+        // 每次歌词换行 / 配置变化 / 任务栏结构变化都重新查询任务栏几何：
+        // 任务栏窗口图标增多时及时更新避让区域，避免歌词窗口盖住新图标。
+        const auto taskbarFrame = this->taskbar.getRectForTaskbarFrame();
+        const auto trayFrameRect = this->taskbar.getRectForTrayFrame();
+        const auto widgetsButtonRect = this->taskbar.getRectForWidgetsButton();
+        const auto taskListRect = this->taskbar.getRectForTaskList();
         if (taskbarFrame.right <= taskbarFrame.left || taskbarFrame.bottom <= taskbarFrame.top) {
             if (const auto window = this->hwnd.load(std::memory_order_acquire)) {
                 ShowWindow(window, SW_HIDE);
@@ -274,6 +265,84 @@ private:
                 this->hasAppliedWindowRect = true;
                 this->lastTopmostAt.store(GetTickCount64(), std::memory_order_relaxed);
             }
+
+            // 窗口矩形保持整个空白区大小，避免每次换行 ResizeBuffers 造成画面闪动；
+            // 只用窗口区域把可点击/可见范围裁剪到当前歌词实际宽度，避免遮挡任务栏图标。
+            LONG regionLeft = 0;
+            LONG regionRight = width;
+            const auto widths = this->renderer.measureLyricsWidthsDip();
+            if (widths.primary > 0.f || widths.secondary > 0.f) {
+                const auto dpi = GetDpiForWindow(window);
+                const auto scale = static_cast<float>(dpi > 0 ? dpi : 96) / 96.f;
+                const auto layoutWidthDip = static_cast<float>(width) / scale;
+                float minLeft = layoutWidthDip;
+                float maxRight = 0.f;
+                bool any = false;
+                const auto includeLine = [&](const float lineWidthDip, const DWRITE_TEXT_ALIGNMENT align) {
+                    if (lineWidthDip <= 0.f) {
+                        return;
+                    }
+                    const auto w = lineWidthDip > layoutWidthDip ? layoutWidthDip : lineWidthDip;
+                    auto left = 0.f;
+                    if (align == DWRITE_TEXT_ALIGNMENT_CENTER) {
+                        left = (layoutWidthDip - w) * 0.5f;
+                    } else if (align == DWRITE_TEXT_ALIGNMENT_TRAILING) {
+                        left = layoutWidthDip - w;
+                    }
+                    if (!any || left < minLeft) {
+                        minLeft = left;
+                    }
+                    if (!any || left + w > maxRight) {
+                        maxRight = left + w;
+                    }
+                    any = true;
+                };
+                includeLine(widths.primary, snapshot.align_primary);
+                includeLine(widths.secondary, snapshot.align_secondary);
+                if (widths.hasPrevious) {
+                    includeLine(widths.previousPrimary, snapshot.align_primary);
+                    includeLine(widths.previousSecondary, snapshot.align_secondary);
+                }
+                if (any && maxRight > minLeft) {
+                    auto leftDip = minLeft - HORIZONTAL_PADDING_DIP;
+                    if (leftDip < 0.f) {
+                        leftDip = 0.f;
+                    }
+                    auto rightDip = maxRight + HORIZONTAL_PADDING_DIP;
+                    if (rightDip > layoutWidthDip) {
+                        rightDip = layoutWidthDip;
+                    }
+                    regionLeft = static_cast<LONG>(std::floor(leftDip * scale));
+                    regionRight = static_cast<LONG>(std::ceil(rightDip * scale));
+                    if (regionLeft < 0) {
+                        regionLeft = 0;
+                    }
+                    if (regionRight > width) {
+                        regionRight = width;
+                    }
+                    if (regionLeft >= regionRight) {
+                        regionLeft = 0;
+                        regionRight = width;
+                    }
+                }
+            }
+            if (!this->hasAppliedRegion ||
+                this->appliedRegionLeft != regionLeft ||
+                this->appliedRegionRight != regionRight) {
+                if (const auto rgn = CreateRectRgn(
+                        static_cast<int>(regionLeft),
+                        0,
+                        static_cast<int>(regionRight),
+                        static_cast<int>(height))) {
+                    if (SetWindowRgn(window, rgn, TRUE) != 0) {
+                        this->appliedRegionLeft = regionLeft;
+                        this->appliedRegionRight = regionRight;
+                        this->hasAppliedRegion = true;
+                    } else {
+                        DeleteObject(rgn);
+                    }
+                }
+            }
         }
     }
 
@@ -338,12 +407,6 @@ public:
         if (!PostMessage(window, LAYOUT_MESSAGE, 0, 0)) {
             this->layoutPending.store(false, std::memory_order_release);
         }
-    }
-
-    /** 任务栏几何/配置变化时调用：标记缓存失效并异步重新布局 */
-    void invalidateLayout() {
-        this->layoutDirty.store(true, std::memory_order_release);
-        this->updateLayout();
     }
 
 };

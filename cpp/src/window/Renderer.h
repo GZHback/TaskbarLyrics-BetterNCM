@@ -130,6 +130,8 @@ public:
         this->initializeDirectX();
         this->initializeSwapChain();
         this->initializeComposition(hwnd);
+        // 提前绑定 DWrite 工厂，供首次布局前测量文字宽度
+        this->lyrics.bind(nullptr, this->d2dDevice.Get(), this->dwriteFactory.Get());
     }
 
     void onSize(const UINT width, const UINT height, const UINT dpi) {
@@ -174,6 +176,36 @@ public:
 
     bool isAnimating() const {
         return this->animating;
+    }
+
+    struct LyricsWidths {
+        float primary = 0.f;
+        float secondary = 0.f;
+        float previousPrimary = 0.f;
+        float previousSecondary = 0.f;
+        bool hasPrevious = false;
+    };
+
+    /** 当前行（含过渡中的上一行）主 / 副歌词实际内容宽度，单位 DIP */
+    LyricsWidths measureLyricsWidthsDip() {
+        const auto snapshot = getConfigSnapshot();
+        LyricsWidths widths{};
+        this->lyrics.measureWidths(
+            snapshot.lyric_primary,
+            snapshot.lyric_secondary,
+            widths.primary,
+            widths.secondary
+        );
+        if (this->animating) {
+            widths.hasPrevious = true;
+            this->lyrics.measureWidths(
+                this->previousLyrics.primary,
+                this->previousLyrics.secondary,
+                widths.previousPrimary,
+                widths.previousSecondary
+            );
+        }
+        return widths;
     }
 
     void onPaint() {

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
@@ -26,6 +27,56 @@ private:
     DWRITE_TEXT_METRICS metrics1{};
     DWRITE_TEXT_METRICS metrics2{};
     std::wstring formatKey{};
+
+    std::wstring formatKeyFor(const Config &snapshot, const std::wstring &fontFamily) const {
+        return fontFamily
+            + L"|" + std::to_wstring(snapshot.weight_primary)
+            + L"|" + std::to_wstring((int)snapshot.slope_primary)
+            + L"|" + std::to_wstring(snapshot.size_primary)
+            + L"|" + std::to_wstring(snapshot.weight_secondary)
+            + L"|" + std::to_wstring((int)snapshot.slope_secondary)
+            + L"|" + std::to_wstring(snapshot.size_secondary);
+    }
+
+    bool createFormats(const Config &snapshot, const std::wstring &fontFamily) {
+        this->format1.Reset();
+        this->format2.Reset();
+        const auto ok = SUCCEEDED(this->dwrite->CreateTextFormat(
+            fontFamily.data(),
+            nullptr,
+            snapshot.weight_primary,
+            snapshot.slope_primary,
+            DWRITE_FONT_STRETCH_NORMAL,
+            (float)snapshot.size_primary,
+            L"zh-CN",
+            &this->format1
+        )) && SUCCEEDED(this->dwrite->CreateTextFormat(
+            fontFamily.data(),
+            nullptr,
+            snapshot.weight_secondary,
+            snapshot.slope_secondary,
+            DWRITE_FONT_STRETCH_NORMAL,
+            (float)snapshot.size_secondary,
+            L"zh-CN",
+            &this->format2
+        )) && this->format1 && this->format2;
+        if (ok) {
+            this->formatKey = this->formatKeyFor(snapshot, fontFamily);
+        }
+        return ok;
+    }
+
+    /** 字体配置未变化时复用 TextFormat；配置变化时再重建。 */
+    bool ensureFormats(const Config &snapshot) {
+        const auto desiredKey = this->formatKeyFor(snapshot, snapshot.font_family);
+        if (desiredKey == this->formatKey && this->format1 && this->format2) {
+            return true;
+        }
+        if (this->createFormats(snapshot, snapshot.font_family)) {
+            return true;
+        }
+        return this->createFormats(snapshot, L"Microsoft YaHei UI");
+    }
 
 public:
     Lyrics() = default;
@@ -60,6 +111,50 @@ public:
         this->layout2.Reset();
     }
 
+    /** 测量单行歌词实际内容宽度（DIP），供窗口区域按内容宽度裁剪。 */
+    float measureLineWidth(const std::wstring &text, IDWriteTextFormat *format) {
+        if (this->dwrite == nullptr || format == nullptr) {
+            return 0.f;
+        }
+        const auto safeText = text.empty() ? std::wstring(L" ") : text;
+        constexpr float maxWidth = 8192.f;
+        constexpr float maxHeight = 256.f;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout{};
+        if (FAILED(this->dwrite->CreateTextLayout(
+                safeText.data(), (UINT32)safeText.size(), format,
+                maxWidth, maxHeight, &layout)) ||
+            !layout) {
+            return 0.f;
+        }
+        layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        DWRITE_TEXT_METRICS m{};
+        if (FAILED(layout->GetMetrics(&m))) {
+            return 0.f;
+        }
+        return m.widthIncludingTrailingWhitespace;
+    }
+
+    /** 分别测量主 / 副歌词的实际内容宽度（DIP）。 */
+    void measureWidths(
+        const std::wstring &primary,
+        const std::wstring &secondary,
+        float &primaryWidth,
+        float &secondaryWidth
+    ) {
+        primaryWidth = 0.f;
+        secondaryWidth = 0.f;
+        if (this->dwrite == nullptr) {
+            return;
+        }
+        const auto snapshot = getConfigSnapshot();
+        if (!this->ensureFormats(snapshot)) {
+            return;
+        }
+        primaryWidth = this->measureLineWidth(primary, this->format1.Get());
+        secondaryWidth = this->measureLineWidth(secondary, this->format2.Get());
+    }
+
     void onDraw(
         const std::wstring &primary,
         const std::wstring &secondary,
@@ -79,49 +174,8 @@ public:
         const auto primaryText = primary.empty() ? std::wstring(L" ") : primary;
         const auto secondaryText = secondary.empty() ? std::wstring(L" ") : secondary;
 
-        const auto makeFormatKey = [&](const std::wstring &fontFamily) {
-            return fontFamily
-                + L"|" + std::to_wstring(snapshot.weight_primary)
-                + L"|" + std::to_wstring((int)snapshot.slope_primary)
-                + L"|" + std::to_wstring(snapshot.size_primary)
-                + L"|" + std::to_wstring(snapshot.weight_secondary)
-                + L"|" + std::to_wstring((int)snapshot.slope_secondary)
-                + L"|" + std::to_wstring(snapshot.size_secondary);
-        };
-        const auto createFormats = [&](const std::wstring &fontFamily) {
-            this->format1.Reset();
-            this->format2.Reset();
-            const auto ok = SUCCEEDED(this->dwrite->CreateTextFormat(
-                fontFamily.data(),
-                nullptr,
-                snapshot.weight_primary,
-                snapshot.slope_primary,
-                DWRITE_FONT_STRETCH_NORMAL,
-                (float)snapshot.size_primary,
-                L"zh-CN",
-                &this->format1
-            )) && SUCCEEDED(this->dwrite->CreateTextFormat(
-                fontFamily.data(),
-                nullptr,
-                snapshot.weight_secondary,
-                snapshot.slope_secondary,
-                DWRITE_FONT_STRETCH_NORMAL,
-                (float)snapshot.size_secondary,
-                L"zh-CN",
-                &this->format2
-            )) && this->format1 && this->format2;
-            if (ok) {
-                this->formatKey = makeFormatKey(fontFamily);
-            }
-            return ok;
-        };
-
-        // 字体配置未变化时复用已创建的 TextFormat
-        const auto desiredKey = makeFormatKey(snapshot.font_family);
-        if (desiredKey != this->formatKey || !this->format1 || !this->format2) {
-            if (!createFormats(snapshot.font_family) && !createFormats(L"Microsoft YaHei UI")) {
-                return;
-            }
+        if (!this->ensureFormats(snapshot)) {
+            return;
         }
 
         if (FAILED(this->dwrite->CreateTextLayout(primaryText.data(), (UINT32)primaryText.size(), this->format1.Get(), width, height, &this->layout1)) ||
@@ -147,10 +201,12 @@ public:
         if (margin < 0.f) {
             margin = 0.f;
         }
+        // 水平方向使用完整窗口宽度；垂直方向仍按两行内容居中，避免窗口按文字宽度
+        // 收缩后又被垂直 margin 裁掉左右文字。
         const auto rect1 = D2D1::RectF(
-            margin + offsetX,
+            offsetX,
             margin + offsetY,
-            width - margin + offsetX,
+            width + offsetX,
             margin + this->metrics1.height + offsetY
         );
         const auto rect2 = D2D1::RectF(rect1.left, rect1.bottom + spacing, rect1.right, rect1.bottom + spacing + this->metrics2.height);
@@ -373,9 +429,18 @@ public:
         }
 
         // 未唱部分整体压暗，已唱部分再按效果高亮，对比更明显。
+        // 放大阴影效果（5/6）中当前词会单独放大重绘，绘制暗色整行时先把当前词
+        // 范围设为透明，避免原字号字形留在底层与放大后的字形叠出重影。
+        const bool skipActiveInBase = effect == 5 || effect == 6;
+        if (skipActiveInBase) {
+            layout->SetDrawingEffect(transparentBrush.Get(), range);
+        }
         this->render->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED);
         this->render->DrawTextLayout(origin, layout, dimBrush.Get(), options);
         this->render->PopAxisAlignedClip();
+        if (skipActiveInBase) {
+            layout->SetDrawingEffect(nullptr, range);
+        }
 
         const auto boundaryX = rect.left + hit.left + hit.width * progress;
         const auto charClip = D2D1::RectF(
@@ -455,9 +520,12 @@ public:
                 if (gradient) {
                     brush = gradient.Get();
                 }
+                // 已唱渐变填充同样跳过原字号当前词，避免底层字形透出
+                layout->SetDrawingEffect(transparentBrush.Get(), range);
                 this->render->PushAxisAlignedClip(playedRect, D2D1_ANTIALIAS_MODE_ALIASED);
                 this->render->DrawTextLayout(origin, layout, brush, options);
                 this->render->PopAxisAlignedClip();
+                layout->SetDrawingEffect(nullptr, range);
             }
             const auto shadowClip = effect == 5 ? charClip : playedRect;
             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush{};
