@@ -161,7 +161,47 @@ function normalizeWordSpacing(words: WordTiming[]): WordTiming[] {
         }
         result.pop();
     }
-    return result;
+    return normalizeApostropheSpacing(result);
+}
+
+const CONTRACTION_SUFFIX =
+    /^(?:s|t|d|m|re|ve|ll)(?![A-Za-z0-9])/i;
+const JOINED_CONTRACTION_SUFFIX =
+    /^(?:s|t|d|m|re|ve|ll|em|all)(?![A-Za-z0-9])/i;
+
+/**
+ * yrc 有时将缩写拆成 `she' ` + `s `、`you ` + `'re` 或 `you ` + `' re`，
+ * 保留原始空格会显示为 `she' s` / `you 're`。
+ * 仅在撇号明显属于缩写时合并；`smilin' on`、`Let 'em` 这类词尾撇号和
+ * 前置撇号词保持原空格。
+ */
+function normalizeApostropheSpacing(words: WordTiming[]): WordTiming[] {
+    for (let i = 0; i < words.length - 1; i++) {
+        const previous = words[i];
+        const current = words[i + 1];
+
+        // 缩写撇号在下一个 token 开头：`you ` + `'re`、`you ` + `' re`、`you ` + ` 're`
+        const match = current.text.match(/^ *(['’]) *(.*)$/);
+        if (match) {
+            const rest = match[2];
+            const suffix = rest || (words[i + 2]?.text ?? "").replace(/^ +/, "");
+            if (CONTRACTION_SUFFIX.test(suffix)) {
+                previous.text = previous.text.replace(/ +$/, "");
+                current.text = match[1] + rest;
+                continue;
+            }
+        }
+
+        // 缩写撇号在前一个 token 末尾：`she' ` + `s `、`she'` + ` s `
+        if (/['’] *$/.test(previous.text)) {
+            const suffix = current.text.replace(/^ +/, "");
+            if (JOINED_CONTRACTION_SUFFIX.test(suffix)) {
+                previous.text = previous.text.replace(/ +$/, "");
+                current.text = suffix;
+            }
+        }
+    }
+    return words;
 }
 
 /**

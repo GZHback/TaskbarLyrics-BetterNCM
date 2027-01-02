@@ -247,6 +247,15 @@ export function syncAllConfig(): void {
 const lastLyrics = { primary: " ", secondary: " " };
 const lastActive = { offset: -1, length: 0, progress: 0 };
 
+/**
+ * yyb 等中文字体可能把弯撇号 U+2018/U+2019 渲染成全角宽字形，看起来像
+ * `I’ m` / `can’ t`。ASCII 撇号在所有测试字体中都保持窄字形；替换前后
+ * UTF-16 长度不变，因此逐字高亮的 offset / length 仍然有效。
+ */
+function normalizeApostropheGlyphs(text: string): string {
+    return text.replace(/[‘’]/g, "'");
+}
+
 /** 通知 C++ 窗口配置已更新：先更新布局，再补发当前歌词强制重绘。 */
 export function updateConfig(): void {
     try {
@@ -270,8 +279,8 @@ export function updateLyrics(
     secondary: string,
     active?: ActiveChar,
 ): void {
-    const nextPrimary = primary || " ";
-    const nextSecondary = secondary || " ";
+    const nextPrimary = normalizeApostropheGlyphs(primary || " ");
+    const nextSecondary = normalizeApostropheGlyphs(secondary || " ");
     const nextOffset = active && config.karaoke_effect !== KARAOKE_EFFECT.NONE ? active.offset : -1;
     const nextLength = active && config.karaoke_effect !== KARAOKE_EFFECT.NONE ? active.length : 0;
     const nextProgress =
